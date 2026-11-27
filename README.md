@@ -1,5 +1,7 @@
 # matachuncho-invaders
 
+**Jugar online:** https://jalvarezamadogeologo.github.io/matachuncho-invaders/
+
 Juego arcade tipo Space Invaders en un único `index.html` autocontenido (canvas 2D, sin dependencias).
 
 - Portada "Chxncho Invaders": chunchos azules con "U" roja contra un mapuche de cintillo blanco y camiseta de Colo-Colo.

@@ -1,2 +1,5 @@
 node_modules/
 *.log
+
+# copia local duplicada de index.html; no se publica
+invaders.html
