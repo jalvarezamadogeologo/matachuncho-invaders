@@ -2,20 +2,28 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05070f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Chxncho Invaders</title>
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --edge: #1b2a55; }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; min-height: 100%;
     background: #05070f;
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     color: #cfe0ff;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
   }
   body {
     display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 10px; padding: 14px;
+    min-height: 100vh; min-height: 100dvh;
+    user-select: none; -webkit-user-select: none;
   }
   #stage {
     position: relative;
@@ -23,39 +31,186 @@
     aspect-ratio: 900 / 660;
     border-radius: 10px;
     overflow: hidden;
-    box-shadow: 0 18px 50px rgba(0,0,0,.65), 0 0 0 1px #1b2a55;
+    background: #04081a;
+    box-shadow: 0 18px 50px rgba(0,0,0,.65), 0 0 0 1px var(--edge);
   }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; }
   .pie {
     font-size: 12.5px; letter-spacing: .04em; color: #6d80ad;
     text-align: center; line-height: 1.5;
+    max-width: 100%;
   }
   .pie b { color: #9fb4e6; font-weight: 600; }
-  .barra {
-    display: flex; align-items: center; justify-content: center;
-    gap: 8px; margin-top: 8px; flex-wrap: wrap;
-  }
-  .barra button {
-    background: #111b36; color: #cfe0ff; border: 1px solid #2a3d74;
-    border-radius: 7px; padding: 6px 12px; font: 600 12.5px "Segoe UI", system-ui, sans-serif;
+  .pie .movil { display: none; }
+
+  /* botón de menú, siempre accesible (esquina del viewport) */
+  #btn-menu {
+    position: fixed;
+    top: calc(8px + env(safe-area-inset-top));
+    right: calc(8px + env(safe-area-inset-right));
+    z-index: 40;
+    width: 42px; height: 42px;
+    display: grid; place-items: center;
+    background: rgba(8, 16, 42, .82);
+    color: #cfe0ff;
+    border: 1px solid #2a3d74;
+    border-radius: 11px;
+    font: 700 20px/1 "Segoe UI", system-ui, sans-serif;
     cursor: pointer;
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
   }
-  .barra button:hover { background: #1a2750; border-color: #3d56a0; }
-  .barra button:active { transform: translateY(1px); }
-  #midi-nombre { font-size: 12px; color: #6d80ad; }
+  #btn-menu:hover { background: #16224a; border-color: #3d56a0; }
+  #btn-menu:active { transform: scale(.95); }
+
+  /* menú / pausa táctil */
+  #menu {
+    position: fixed; inset: 0; z-index: 50;
+    display: grid; place-items: center;
+    padding: calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom));
+    background: rgba(2, 5, 15, .78);
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+  }
+  #menu[hidden] { display: none; }
+  .menu-panel {
+    width: min(94vw, 420px);
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    padding: 14px;
+    background: #08102a;
+    border: 1px solid #2a3d74;
+    border-radius: 14px;
+    box-shadow: 0 24px 70px rgba(0,0,0,.8), inset 0 1px 0 rgba(120,160,255,.08);
+    -webkit-overflow-scrolling: touch;
+  }
+  .menu-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 12px;
+  }
+  .menu-title {
+    font-weight: 800; font-size: 19px; letter-spacing: .02em;
+    color: #dbe8ff;
+  }
+  .menu-title .x { color: #e0242f; }
+  .menu-panel button {
+    background: #111b36; color: #cfe0ff;
+    border: 1px solid #2a3d74; border-radius: 9px;
+    min-height: 46px; padding: 8px 10px;
+    font: 600 14px "Segoe UI", system-ui, sans-serif;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .menu-panel button:hover { background: #1a2750; border-color: #3d56a0; }
+  .menu-panel button:active { transform: translateY(1px); }
+  #btn-cerrar {
+    width: 40px; height: 40px; min-height: 40px; padding: 0;
+    font-size: 16px; border-radius: 10px;
+  }
+  #btn-continuar {
+    width: 100%;
+    background: #2f5fd8; border-color: #4d7bf0; color: #fff;
+    font-size: 16px;
+  }
+  #btn-continuar:hover { background: #3a6aea; }
+  .menu-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    margin-top: 10px;
+  }
+  #midi-nombre {
+    margin-top: 10px; font-size: 12px; color: #6d80ad;
+    text-align: center; line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .ayuda {
+    margin: 12px 0 0; font-size: 12.5px; line-height: 1.6;
+    color: #8fa8dd;
+  }
+  .ayuda b { color: #b9c8e6; }
+
+  /* aviso de orientación (solo móvil en vertical, se desvanece solo) */
+  #rotate {
+    display: none;
+    position: fixed; top: 0; left: 0; right: 0; z-index: 35;
+    padding: calc(6px + env(safe-area-inset-top)) calc(60px + env(safe-area-inset-right)) 6px 10px;
+    background: rgba(8, 16, 42, .94);
+    border-bottom: 1px solid #2a3d74;
+    color: #b9c8e6; text-align: center;
+    font-size: 12.5px; letter-spacing: .03em;
+    pointer-events: none;
+  }
+  @keyframes rotateHint { 0%, 72% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
+  @media (orientation: portrait) and (pointer: coarse) {
+    #rotate { display: block; animation: rotateHint 7s forwards; }
+  }
+
+  /* móvil / pantallas bajas o estrechas: el juego ocupa toda la pantalla, sin pie */
+  @media (pointer: coarse), (max-height: 560px), (max-width: 600px) {
+    html, body { height: 100%; overflow: hidden; }
+    body { padding: 0; gap: 0; }
+    #stage {
+      width: min(100vw, calc(100vh * 1.363636));
+      width: min(100vw, calc(100dvh * 1.363636));
+      height: min(100vh, calc(100vw * 0.733333));
+      height: min(100dvh, calc(100vw * 0.733333));
+      aspect-ratio: auto;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .pie { display: none; }
+    .pie .movil { display: inline; }
+    .menu-panel { padding: 12px; }
+  }
+  @media (max-height: 500px) {
+    .menu-panel { padding: 10px; }
+    .menu-head { margin-bottom: 8px; }
+    .menu-title { font-size: 16px; }
+    .menu-panel button { min-height: 38px; font-size: 13px; }
+    #btn-cerrar { width: 34px; height: 34px; min-height: 34px; }
+    #btn-continuar { min-height: 42px; font-size: 15px; }
+    .menu-grid { gap: 6px; margin-top: 6px; }
+    #midi-nombre { margin-top: 6px; font-size: 11px; }
+    .ayuda { margin-top: 8px; font-size: 11.5px; line-height: 1.45; }
+  }
+  @media (max-width: 340px) {
+    .menu-grid { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
 <div id="stage"><canvas id="game"></canvas></div>
+
+<button id="btn-menu" type="button" aria-label="Abrir menú" title="Menú (O)">&#9776;</button>
+
+<div id="menu" hidden>
+  <div class="menu-panel" role="dialog" aria-modal="true" aria-label="Menú del juego">
+    <div class="menu-head">
+      <span class="menu-title">Ch<span class="x">x</span>ncho Invaders</span>
+      <button id="btn-cerrar" type="button" aria-label="Cerrar menú">&#10005;</button>
+    </div>
+    <button id="btn-continuar" type="button">Continuar</button>
+    <div class="menu-grid">
+      <button id="btn-musica" type="button">Música: sí</button>
+      <button id="btn-sonido" type="button">Sonido: sí</button>
+      <button id="btn-midi" type="button">Cargar MIDI</button>
+      <button id="btn-audio" type="button">Cargar audio</button>
+      <button id="btn-full" type="button">Pantalla completa</button>
+      <button id="btn-reiniciar" type="button">Reiniciar</button>
+    </div>
+    <div id="midi-nombre">marcha propia</div>
+    <p class="ayuda">
+      <b>Móvil:</b> arrastra el dedo para mover al mapuche y mantén para disparar; toca los overlays para continuar.<br>
+      <b>Computador:</b> &larr; &rarr; / A D mover &middot; Espacio disparar &middot; P pausa &middot; M sonido &middot; N música &middot; O menú.
+    </p>
+  </div>
+</div>
+
+<div id="rotate">Gira el teléfono en horizontal para jugar mejor</div>
+
 <div class="pie">
   <b>&larr; &rarr;</b> / <b>A D</b> mover &nbsp;&middot;&nbsp; <b>Espacio</b> disparar &nbsp;&middot;&nbsp;
-  <b>P</b> pausa &nbsp;&middot;&nbsp; <b>M</b> sonido &nbsp;&middot;&nbsp; <b>N</b> música &nbsp;&middot;&nbsp; también mouse / dedo
-  <div class="barra">
-    <button id="btn-musica" type="button">Música: sí</button>
-    <button id="btn-midi" type="button">Cargar MIDI de fondo</button>
-    <button id="btn-audio" type="button">Cargar audio (mp3/wav)</button>
-    <span id="midi-nombre">marcha propia</span>
-  </div>
+  <b>P</b> pausa &nbsp;&middot;&nbsp; <b>M</b> sonido &nbsp;&middot;&nbsp; <b>N</b> música &nbsp;&middot;&nbsp; <b>O</b> menú
+  <div class="movil">Arrastra el dedo para mover y disparar</div>
 </div>
 <input type="file" id="midi-file" accept=".mid,.midi,audio/midi" hidden>
 <input type="file" id="audio-file" accept="audio/*" hidden>
@@ -517,23 +672,28 @@ var ptr = { active: false, firing: false, x: W / 2 };
 window.addEventListener('keydown', function (e) {
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].indexOf(e.code) >= 0) e.preventDefault();
   if (e.repeat) return;
+  if (menuOpen) {
+    if (e.code === 'Escape' || e.code === 'KeyO') closeMenu();
+    return;
+  }
   switch (e.code) {
     case 'ArrowLeft': case 'KeyA': keys.left = true; break;
     case 'ArrowRight': case 'KeyD': keys.right = true; break;
     case 'Space':
       keys.fire = true;
-      if (S.mode === 'title' || S.mode === 'over') startGame();
+      if (S.mode === 'title' || S.mode === 'over') { tryFullscreen(); startGame(); }
       else if (S.mode === 'pause') S.mode = 'play';
       else if (S.mode === 'trofeo' && S.trofeoT > 0.7) advanceLevel();
       break;
     case 'Enter': case 'NumpadEnter':
-      if (S.mode === 'title' || S.mode === 'over') startGame();
+      if (S.mode === 'title' || S.mode === 'over') { tryFullscreen(); startGame(); }
       else if (S.mode === 'pause') S.mode = 'play';
       else if (S.mode === 'trofeo' && S.trofeoT > 0.7) advanceLevel();
       break;
     case 'KeyP': case 'Escape': togglePause(); break;
     case 'KeyM': toggleMute(); break;
     case 'KeyN': toggleMusic(); break;
+    case 'KeyO': openMenu(); break;
   }
 }, { passive: false });
 
@@ -551,7 +711,7 @@ function toLocal(clientX) {
 }
 canvas.addEventListener('pointerdown', function (e) {
   canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
-  if (S.mode === 'title' || S.mode === 'over') { startGame(); return; }
+  if (S.mode === 'title' || S.mode === 'over') { tryFullscreen(); startGame(); return; }
   if (S.mode === 'pause') { S.mode = 'play'; return; }
   if (S.mode === 'trofeo') { if (S.trofeoT > 0.7) advanceLevel(); return; }
   ptr.active = true; ptr.firing = true; ptr.x = toLocal(e.clientX);
@@ -592,6 +752,8 @@ function togglePause() {
 function toggleMute() {
   S.muted = !S.muted;
   applyMusicState();
+  var b = document.getElementById('btn-sonido');
+  if (b) b.textContent = S.muted ? 'Sonido: no' : 'Sonido: sí';
   S.msg = S.muted ? 'SONIDO APAGADO' : 'SONIDO ENCENDIDO';
   S.msgTimer = 1.2;
 }
@@ -2103,6 +2265,7 @@ function panel(y, h) {
 }
 
 function drawOverlays() {
+  if (menuOpen) return;
   if (S.mode === 'title') {
     ctx.save();
     ctx.fillStyle = 'rgba(3,6,18,.72)';
@@ -2139,13 +2302,15 @@ function drawOverlays() {
     ctx.fillStyle = '#ffd98a';
     ctx.fillText('Flecha de arriba: cada chuncho vale más', W / 2, H / 2 - 8);
 
+    var tactil = coarsePointer();
     ctx.font = '700 22px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = (Math.floor(S.t * 2) % 2 === 0) ? '#ffffff' : '#8fa8dd';
-    ctx.fillText('PRESIONA ESPACIO O ENTER PARA JUGAR', W / 2, H / 2 + 34);
+    ctx.fillText(tactil ? 'TOCA LA PANTALLA PARA JUGAR' : 'PRESIONA ESPACIO O ENTER PARA JUGAR', W / 2, H / 2 + 34);
 
     ctx.font = '500 15px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#6d80ad';
-    ctx.fillText('← → / A D mover   ·   ESPACIO disparar   ·   P pausa   ·   M sonido   ·   N música', W / 2, H - 34);
+    if (tactil) ctx.fillText('Arrastra el dedo para mover   ·   mantén para disparar', W / 2, H - 34);
+    else ctx.fillText('← → / A D mover   ·   ESPACIO disparar   ·   P pausa   ·   M sonido   ·   N música', W / 2, H - 34);
     ctx.restore();
     return;
   }
@@ -2160,7 +2325,7 @@ function drawOverlays() {
     ctx.fillText('PAUSA', W / 2, H / 2 - 10);
     ctx.font = '600 18px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#9fb4e6';
-    ctx.fillText('P o ESC para continuar', W / 2, H / 2 + 34);
+    ctx.fillText(coarsePointer() ? 'Toca para continuar' : 'P o ESC para continuar', W / 2, H / 2 + 34);
     ctx.restore();
     return;
   }
@@ -2186,7 +2351,7 @@ function drawOverlays() {
 
     ctx.font = '700 21px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = (Math.floor(S.t * 2) % 2 === 0) ? '#ffffff' : '#8fa8dd';
-    ctx.fillText('ESPACIO / ENTER para volver a la cancha', W / 2, H / 2 + 78);
+    ctx.fillText(coarsePointer() ? 'TOCA PARA VOLVER A LA CANCHA' : 'ESPACIO / ENTER para volver a la cancha', W / 2, H / 2 + 78);
     ctx.restore();
   }
 }
@@ -2245,6 +2410,118 @@ function loop(ts) {
   update(dt);
   render();
   requestAnimationFrame(loop);
+}
+
+/* ------------------- menú, pausa y pantalla táctil ------------------- */
+var menuOpen = false;
+var menuPrevMode = 'title';
+
+function coarsePointer() {
+  try { return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches); }
+  catch (e) { return false; }
+}
+
+// Pantalla completa + orientación apaisada cuando el navegador lo permite.
+// iOS Safari no expone requestFullscreen en iPhone: ahí se juega igual.
+function tryFullscreen(force) {
+  if (!force && !coarsePointer()) return false;
+  var el = document.documentElement;
+  if (!el || !el.requestFullscreen || document.fullscreenElement) return false;
+  try {
+    var pr = el.requestFullscreen({ navigationUI: 'hide' });
+    if (pr && pr.then) {
+      pr.then(function () {
+        try {
+          if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.lock) {
+            var q = screen.orientation.lock('landscape');
+            if (q && q.catch) q.catch(function () {});
+          }
+        } catch (e) {}
+      }).catch(function () {});
+    }
+    return true;
+  } catch (e) { return false; }
+}
+
+function exitFullscreen() {
+  if (document.fullscreenElement && document.exitFullscreen) {
+    try {
+      var pr = document.exitFullscreen();
+      if (pr && pr.catch) pr.catch(function () {});
+    } catch (e) {}
+  }
+}
+
+function updateFullButton() {
+  var b = document.getElementById('btn-full');
+  if (b) b.textContent = document.fullscreenElement ? 'Salir de pantalla completa' : 'Pantalla completa';
+}
+
+function syncMenuLabels() {
+  var bm = document.getElementById('btn-musica');
+  if (bm) bm.textContent = MUSIC.enabled ? 'Música: sí' : 'Música: no';
+  var bs = document.getElementById('btn-sonido');
+  if (bs) bs.textContent = S.muted ? 'Sonido: no' : 'Sonido: sí';
+  updateFullButton();
+}
+
+function openMenu() {
+  if (menuOpen) return;
+  menuOpen = true;
+  menuPrevMode = S.mode;
+  if (S.mode === 'play') S.mode = 'pause';
+  syncMenuLabels();
+  var m = document.getElementById('menu');
+  if (m) m.hidden = false;
+}
+
+function closeMenu() {
+  if (!menuOpen) return;
+  menuOpen = false;
+  var m = document.getElementById('menu');
+  if (m) m.hidden = true;
+  // si veníamos jugando (o en pausa), Continuar reanuda
+  if (menuPrevMode === 'play' || menuPrevMode === 'pause') S.mode = 'play';
+}
+
+(function wireMenu() {
+  var bMenu = document.getElementById('btn-menu');
+  if (bMenu) bMenu.addEventListener('click', openMenu);
+  var bCerrar = document.getElementById('btn-cerrar');
+  if (bCerrar) bCerrar.addEventListener('click', closeMenu);
+  var bCont = document.getElementById('btn-continuar');
+  if (bCont) bCont.addEventListener('click', closeMenu);
+  var bSonido = document.getElementById('btn-sonido');
+  if (bSonido) bSonido.addEventListener('click', toggleMute);
+  var bFull = document.getElementById('btn-full');
+  if (bFull) bFull.addEventListener('click', function () {
+    if (document.fullscreenElement) { exitFullscreen(); return; }
+    if (!tryFullscreen(true)) {
+      closeMenu();
+      S.msg = 'PANTALLA COMPLETA NO DISPONIBLE';
+      S.msgTimer = 2;
+    }
+  });
+  var bReiniciar = document.getElementById('btn-reiniciar');
+  if (bReiniciar) bReiniciar.addEventListener('click', function () {
+    closeMenu();
+    startGame();
+    tryFullscreen();
+  });
+  var m = document.getElementById('menu');
+  if (m) m.addEventListener('click', function (e) {
+    if (e.target === m) closeMenu();
+  });
+})();
+
+if (document.addEventListener) {
+  document.addEventListener('fullscreenchange', updateFullButton);
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && S.mode === 'play') S.mode = 'pause';
+    if (!document.hidden && actx && actx.state === 'suspended') {
+      try { actx.resume(); } catch (e) {}
+    }
+  });
 }
 
 S.player = newPlayer();

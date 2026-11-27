@@ -10,7 +10,7 @@ const midiPath = process.argv[5] || null;
 
 const html = fs.readFileSync(htmlPath, 'utf8');
 let code = html.match(/<script>([\s\S]*)<\/script>/)[1];
-code = code.replace(/\n\}\)\(\);\s*$/, '\nwindow.__api = { parseMidi: parseMidi, MUSIC: MUSIC, S: S, ensureAudio: ensureAudio, musicTick: musicTick, toggleMusic: toggleMusic, loadMidiFile: loadMidiFile, loadAudioFile: loadAudioFile, applyMusicState: applyMusicState };\n})();');
+code = code.replace(/\n\}\)\(\);\s*$/, '\nwindow.__api = { parseMidi: parseMidi, MUSIC: MUSIC, S: S, ensureAudio: ensureAudio, musicTick: musicTick, toggleMusic: toggleMusic, toggleMute: toggleMute, loadMidiFile: loadMidiFile, loadAudioFile: loadAudioFile, applyMusicState: applyMusicState, openMenu: openMenu, closeMenu: closeMenu, getMenuOpen: function () { return menuOpen; } };\n})();');
 
 let audioCreated = 0, oscCount = 0, bufSources = 0;
 const calls = { fillText: 0, arc: 0, ellipse: 0, fillRect: 0, stroke: 0, strokeText: 0 };
@@ -138,6 +138,27 @@ for (let i = 0; i < frames; i++) {
 }
 console.log('frames:', frames, '| audio ctx:', audioCreated, '| osciladores:', oscCount, '| bufferSources:', bufSources);
 console.log('textos:', [...texts].sort().slice(0, 8).join(' | '));
+
+// ---- menú táctil: abrir pausa, cerrar reanuda
+const A = sandbox.__api;
+A.S.mode = 'play';
+A.openMenu();
+if (!A.getMenuOpen() || A.S.mode !== 'pause') { console.error('MENU: no pausó al abrir'); process.exit(1); }
+if (elStubs['menu'] && elStubs['menu'].hidden !== false) { console.error('MENU: no se mostró'); process.exit(1); }
+A.closeMenu();
+if (A.getMenuOpen() || A.S.mode !== 'play') { console.error('MENU: no reanudó al cerrar'); process.exit(1); }
+if (elStubs['menu'] && elStubs['menu'].hidden !== true) { console.error('MENU: no se ocultó'); process.exit(1); }
+A.S.muted = false;
+A.toggleMute();
+if (!elStubs['btn-sonido'] || elStubs['btn-sonido'].textContent !== 'Sonido: no') {
+  console.error('MENU: botón sonido no refleja mute'); process.exit(1);
+}
+A.toggleMute();
+if (elStubs['btn-sonido'].textContent !== 'Sonido: sí') {
+  console.error('MENU: botón sonido no refleja unmute'); process.exit(1);
+}
+console.log('menú: abrir/cerrar OK | botón sonido OK');
+A.S.mode = 'play';
 
 // ---- música: alternar y no fallar
 sandbox.__api.toggleMusic();
