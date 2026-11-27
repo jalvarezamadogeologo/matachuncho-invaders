@@ -1,0 +1,2260 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chxncho Invaders</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100%;
+    background: #05070f;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: #cfe0ff;
+  }
+  body {
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 10px; padding: 14px;
+  }
+  #stage {
+    position: relative;
+    width: min(96vw, 900px);
+    aspect-ratio: 900 / 660;
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 18px 50px rgba(0,0,0,.65), 0 0 0 1px #1b2a55;
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  .pie {
+    font-size: 12.5px; letter-spacing: .04em; color: #6d80ad;
+    text-align: center; line-height: 1.5;
+  }
+  .pie b { color: #9fb4e6; font-weight: 600; }
+  .barra {
+    display: flex; align-items: center; justify-content: center;
+    gap: 8px; margin-top: 8px; flex-wrap: wrap;
+  }
+  .barra button {
+    background: #111b36; color: #cfe0ff; border: 1px solid #2a3d74;
+    border-radius: 7px; padding: 6px 12px; font: 600 12.5px "Segoe UI", system-ui, sans-serif;
+    cursor: pointer;
+  }
+  .barra button:hover { background: #1a2750; border-color: #3d56a0; }
+  .barra button:active { transform: translateY(1px); }
+  #midi-nombre { font-size: 12px; color: #6d80ad; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="game"></canvas></div>
+<div class="pie">
+  <b>&larr; &rarr;</b> / <b>A D</b> mover &nbsp;&middot;&nbsp; <b>Espacio</b> disparar &nbsp;&middot;&nbsp;
+  <b>P</b> pausa &nbsp;&middot;&nbsp; <b>M</b> sonido &nbsp;&middot;&nbsp; <b>N</b> música &nbsp;&middot;&nbsp; también mouse / dedo
+  <div class="barra">
+    <button id="btn-musica" type="button">Música: sí</button>
+    <button id="btn-midi" type="button">Cargar MIDI de fondo</button>
+    <button id="btn-audio" type="button">Cargar audio (mp3/wav)</button>
+    <span id="midi-nombre">marcha propia</span>
+  </div>
+</div>
+<input type="file" id="midi-file" accept=".mid,.midi,audio/midi" hidden>
+<input type="file" id="audio-file" accept="audio/*" hidden>
+
+<script>
+(function () {
+'use strict';
+
+/* ============================================================
+   Space Chunchos — chunchos azules con "U" vs. mapuche de cintillo blanco
+   ============================================================ */
+
+var canvas = document.getElementById('game');
+var ctx = canvas.getContext('2d');
+var W = 900, H = 660;
+var GROUND = H - 56;          // borde superior del suelo
+var PLAYER_FEET = GROUND - 6; // los pies del mapuche
+
+var rand = function (a, b) { return a + Math.random() * (b - a); };
+var clamp = function (v, a, b) { return v < a ? a : (v > b ? b : v); };
+
+/* ------------------------- canvas nítido ------------------------- */
+function setupCanvas() {
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineJoin = 'round';
+}
+setupCanvas();
+window.addEventListener('resize', setupCanvas);
+
+/* ------------------------- audio ------------------------- */
+var actx = null, masterGain = null, musicGain = null, noiseBuf = null;
+
+function ensureAudio() {
+  if (!actx) {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    actx = new AC();
+    masterGain = actx.createGain();
+    masterGain.gain.value = 1;
+    masterGain.connect(actx.destination);
+    musicGain = actx.createGain();
+    musicGain.gain.value = 0.0001;
+    musicGain.connect(masterGain);
+    noiseBuf = makeNoise(0.3);
+    setInterval(musicTick, 25);
+    musicRestart();
+    updateMusicGain();
+  }
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+
+function makeNoise(sec) {
+  var n = Math.floor(actx.sampleRate * sec);
+  var b = actx.createBuffer(1, n, actx.sampleRate);
+  var d = b.getChannelData(0);
+  for (var i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+  return b;
+}
+
+function beep(freq, dur, type, vol, slideTo) {
+  if (S.muted) return;
+  if (!ensureAudio()) return;
+  try {
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || 'square';
+    o.frequency.setValueAtTime(freq, actx.currentTime);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, actx.currentTime + dur);
+    g.gain.setValueAtTime(vol || 0.05, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+    o.connect(g); g.connect(masterGain);
+    o.start(); o.stop(actx.currentTime + dur);
+  } catch (e) { /* sin audio, seguimos */ }
+}
+var sfx = {
+  shoot: function () { beep(760, 0.09, 'square', 0.04, 320); },
+  hit:   function () { beep(220, 0.13, 'sawtooth', 0.05, 90); },
+  boom:  function () { beep(120, 0.28, 'triangle', 0.07, 45); },
+  hurt:  function () { beep(180, 0.45, 'sawtooth', 0.09, 60); },
+  level: function () { beep(520, 0.12, 'square', 0.05); setTimeout(function () { beep(780, 0.16, 'square', 0.05); }, 120); },
+  copa:  function () {
+    beep(523.25, 0.13, 'square', 0.05);
+    setTimeout(function () { beep(659.25, 0.13, 'square', 0.05); }, 130);
+    setTimeout(function () { beep(783.99, 0.18, 'square', 0.05); }, 260);
+    setTimeout(function () { beep(1046.5, 0.34, 'triangle', 0.045); }, 430);
+  },
+  tire:  function () { beep(150, 0.16, 'triangle', 0.055, 55); },
+  over:  function () { beep(300, 0.5, 'triangle', 0.08, 70); }
+};
+
+/* =====================================================================
+   MÚSICA DE FONDO
+   Dos fuentes posibles:
+     1) "original": marcha de cancha compuesta acá mismo (sin himnos
+        de terceros, para no usar música con derechos).
+     2) "midi": el .mid que cargues con el botón, reproducido en loop
+        con el sintetizador interno.
+   ===================================================================== */
+var MUSIC = {
+  enabled: true,
+  mode: 'original',   // original | midi
+  nextStep: 0,
+  step: 0,
+  start: 0,
+  idx: 0,
+  track: null
+};
+
+var BPM = 132;
+var STEP = 60 / BPM / 4;   // semicorchea
+var LOOP_STEPS = 64;       // 4 compases de 16 pasos
+var BASS_ROOTS = [36, 43, 41, 36];   // C2, G2, F2, C2
+var MELODY = [
+  [0, 67, 2], [2, 67, 2], [4, 72, 4], [8, 71, 2], [10, 69, 2], [12, 67, 4],
+  [16, 64, 2], [18, 67, 2], [20, 69, 4], [24, 67, 8],
+  [32, 65, 2], [34, 69, 2], [36, 72, 4], [40, 71, 2], [42, 69, 2], [44, 71, 4],
+  [48, 72, 8], [56, 67, 4], [60, 72, 4]
+];
+var MEL_AT = {};
+(function () {
+  for (var i = 0; i < MELODY.length; i++) {
+    MEL_AT[MELODY[i][0]] = { note: MELODY[i][1], len: MELODY[i][2] };
+  }
+})();
+
+function midiFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+function mTone(freq, when, dur, type, vol) {
+  var o = actx.createOscillator(), g = actx.createGain();
+  o.type = type || 'triangle';
+  o.frequency.setValueAtTime(freq, when);
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.001, vol), when + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + Math.max(0.05, dur));
+  o.connect(g); g.connect(musicGain);
+  o.start(when); o.stop(when + Math.max(0.05, dur) + 0.03);
+}
+
+function mNoise(when, dur, vol, hp) {
+  var s = actx.createBufferSource();
+  s.buffer = noiseBuf;
+  var f = actx.createBiquadFilter();
+  f.type = 'highpass';
+  f.frequency.value = hp || 1500;
+  var g = actx.createGain();
+  g.gain.setValueAtTime(vol, when);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  s.connect(f); f.connect(g); g.connect(musicGain);
+  s.start(when); s.stop(when + dur + 0.02);
+}
+
+function mKick(when) {
+  var o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(150, when);
+  o.frequency.exponentialRampToValueAtTime(45, when + 0.12);
+  g.gain.setValueAtTime(0.85, when);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + 0.16);
+  o.connect(g); g.connect(musicGain);
+  o.start(when); o.stop(when + 0.18);
+}
+
+function updateMusicGain() {
+  if (!musicGain || !actx) return;
+  var target = (MUSIC.enabled && !S.muted && MUSIC.mode !== 'file') ? 0.13 : 0.0001;
+  try { musicGain.gain.setTargetAtTime(target, actx.currentTime, 0.12); }
+  catch (e) { musicGain.gain.value = target; }
+}
+
+function musicRestart() {
+  MUSIC.nextStep = 0;
+  MUSIC.step = 0;
+  MUSIC.start = 0;
+  MUSIC.idx = 0;
+}
+
+function tickOriginal(now) {
+  if (MUSIC.nextStep < now) MUSIC.nextStep = now + 0.05;
+  while (MUSIC.nextStep < now + 0.3) {
+    var w = MUSIC.nextStep;
+    var s = MUSIC.step;
+    var bar = (s / 16) | 0;
+    var inBar = s % 16;
+
+    if (inBar === 0 || inBar === 8) mKick(w);
+    if (inBar === 4 || inBar === 12) mNoise(w, 0.11, 0.28, 1800);
+    if (inBar % 2 === 0) mNoise(w, 0.035, 0.06, 7000);
+    if (inBar === 0) mTone(midiFreq(BASS_ROOTS[bar]), w, STEP * 6, 'sine', 0.3);
+    if (inBar === 6) mTone(midiFreq(BASS_ROOTS[bar] + 7), w, STEP * 2, 'sine', 0.19);
+    if (inBar === 10) mTone(midiFreq(BASS_ROOTS[bar] + 12), w, STEP * 2, 'sine', 0.16);
+
+    var mel = MEL_AT[s];
+    if (mel) mTone(midiFreq(mel.note), w, STEP * 0.92 * mel.len, 'triangle', 0.22);
+
+    MUSIC.step = (s + 1) % LOOP_STEPS;
+    MUSIC.nextStep += STEP;
+  }
+}
+
+function tickMidi(now) {
+  var t = MUSIC.track;
+  if (!t) return;
+  if (!MUSIC.start || MUSIC.start < now - 1) MUSIC.start = now + 0.08;
+
+  while (MUSIC.idx < t.notes.length && MUSIC.start + t.notes[MUSIC.idx].time < now + 0.3) {
+    var n = t.notes[MUSIC.idx++];
+    var when = MUSIC.start + n.time;
+    if (when < now - 0.05) continue;
+    mTone(midiFreq(n.note), when, n.dur, 'triangle', 0.05 + (n.vel / 127) * 0.12);
+  }
+  if (MUSIC.idx >= t.notes.length && MUSIC.start + t.duration < now + 0.35) {
+    MUSIC.start += t.duration;
+    MUSIC.idx = 0;
+  }
+}
+
+function musicTick() {
+  if (!actx || !musicGain) return;
+  if (MUSIC.mode === 'file') return;
+  var now = actx.currentTime;
+  if (!MUSIC.enabled || S.muted) {
+    MUSIC.nextStep = now + 0.05;
+    if (MUSIC.mode === 'midi') { MUSIC.start = now + 0.05; MUSIC.idx = 0; }
+    return;
+  }
+  if (MUSIC.mode === 'midi') tickMidi(now);
+  else tickOriginal(now);
+}
+
+function toggleMusic() {
+  MUSIC.enabled = !MUSIC.enabled;
+  ensureAudio();
+  applyMusicState();
+  var b = document.getElementById('btn-musica');
+  if (b) b.textContent = MUSIC.enabled ? 'Música: sí' : 'Música: no';
+  S.msg = MUSIC.enabled ? 'MÚSICA ENCENDIDA' : 'MÚSICA APAGADA';
+  S.msgTimer = 1.2;
+}
+
+/* ---------- reproductor de audio (mp3/ogg/wav elegido por el usuario) ---------- */
+var audioEl = null, audioUrl = null;
+
+function applyMusicState() {
+  var on = MUSIC.enabled && !S.muted;
+  if (MUSIC.mode === 'file' && audioEl) {
+    if (on) {
+      try {
+        var pr = audioEl.play();
+        if (pr && pr.catch) pr.catch(function () {});
+      } catch (e) { /* sin audio */ }
+    } else {
+      try { audioEl.pause(); } catch (e) {}
+    }
+  }
+  updateMusicGain();
+}
+
+function loadAudioFile(file) {
+  if (typeof Audio !== 'function') {
+    S.msg = 'ESTE NAVEGADOR NO REPRODUCE AUDIO';
+    S.msgTimer = 2.2;
+    return;
+  }
+  ensureAudio();
+  if (!audioEl) {
+    audioEl = new Audio();
+    audioEl.loop = true;
+    audioEl.volume = 0.45;
+  }
+  try {
+    if (audioUrl && window.URL && URL.revokeObjectURL) URL.revokeObjectURL(audioUrl);
+    audioUrl = URL.createObjectURL(file);
+    audioEl.src = audioUrl;
+  } catch (e) {
+    S.msg = 'NO PUDE ABRIR EL AUDIO';
+    S.msgTimer = 2.2;
+    return;
+  }
+  MUSIC.mode = 'file';
+  MUSIC.enabled = true;
+  applyMusicState();
+  var b = document.getElementById('btn-musica');
+  if (b) b.textContent = 'Música: sí';
+  var label = document.getElementById('midi-nombre');
+  if (label) label.textContent = file.name + ' · audio en loop';
+  S.msg = 'SUENA: ' + file.name.replace(/\.[a-z0-9]+$/i, '').slice(0, 24);
+  S.msgTimer = 2.4;
+}
+
+/* ---------- lector de archivos MIDI (formatos 0 y 1) ---------- */
+function parseMidi(buffer) {
+  var dv = new DataView(buffer), p = 0;
+
+  function u8() { return dv.getUint8(p++); }
+  function u16() { var v = dv.getUint16(p); p += 2; return v; }
+  function u32(signed) { var v = dv.getUint32(p); p += 4; return v; }
+  function tag(n) { var s = ''; for (var i = 0; i < n; i++) s += String.fromCharCode(u8()); return s; }
+  function vlq() {
+    var v = 0, b;
+    do { b = u8(); v = (v << 7) | (b & 0x7f); } while (b & 0x80);
+    return v;
+  }
+
+  if (dv.byteLength < 14) return null;
+  if (tag(4) !== 'MThd') return null;
+  var hlen = u32();
+  var format = u16();
+  var ntracks = u16();
+  var division = u16();
+  p = 8 + hlen;
+  if (division & 0x8000 || !division) return null;   // SMPTE no soportado
+
+  var tracks = [], tempos = [{ tick: 0, us: 500000 }];
+
+  for (var ti = 0; ti < ntracks; ti++) {
+    if (p + 8 > dv.byteLength) break;
+    var id = tag(4), len = u32(), end = p + len;
+    if (id !== 'MTrk') { p = end; continue; }
+
+    var evs = [], tick = 0, status = 0;
+    while (p < end) {
+      tick += vlq();
+      if (p >= end) break;
+      var b = u8();
+
+      if (b === 0xFF) {
+        var mtype = u8(), mlen = vlq();
+        if (mtype === 0x51 && mlen === 3) {
+          tempos.push({ tick: tick, us: (u8() << 16) | (u8() << 8) | u8() });
+        } else {
+          p += mlen;
+        }
+        status = 0;
+      } else if (b === 0xF0 || b === 0xF7) {
+        var slen = vlq();
+        p += slen;
+        status = 0;
+      } else {
+        if (b & 0x80) status = b; else p--;   // running status
+        if (!status) { p++; continue; }
+        var hi = status & 0xF0, chn = status & 0x0F;
+        if (hi === 0x90 || hi === 0x80) {
+          var note = u8(), vel = u8();
+          evs.push({ tick: tick, ch: chn, note: note, vel: vel, on: hi === 0x90 && vel > 0 });
+        } else if (hi === 0xB0 || hi === 0xA0 || hi === 0xE0) {
+          p += 2;
+        } else if (hi === 0xC0 || hi === 0xD0) {
+          p += 1;
+        }
+      }
+      if (p > end) break;
+    }
+    tracks.push(evs);
+    p = end;
+  }
+
+  // emparejar note on / note off por canal y nota
+  var raw = [];
+  for (var t = 0; t < tracks.length; t++) {
+    var activas = {}, evsT = tracks[t];
+    for (var e = 0; e < evsT.length; e++) {
+      var ev = evsT[e], key = ev.ch + ':' + ev.note;
+      if (ev.on) {
+        if (!activas[key]) activas[key] = [];
+        activas[key].push(ev);
+      } else if (activas[key] && activas[key].length) {
+        var st = activas[key].shift();
+        raw.push({ tick: st.tick, durTicks: Math.max(1, ev.tick - st.tick), note: st.note, vel: st.vel });
+      }
+    }
+  }
+  if (!raw.length) return null;
+
+  tempos.sort(function (a, b) { return a.tick - b.tick; });
+  function tickToSec(tk) {
+    var sec = 0;
+    for (var i = 0; i < tempos.length; i++) {
+      var start = tempos[i].tick;
+      var next = (i + 1 < tempos.length) ? tempos[i + 1].tick : Infinity;
+      if (tk <= start) break;
+      var span = Math.min(tk, next) - start;
+      if (span > 0) sec += span * (tempos[i].us / 1e6) / division;
+      if (tk <= next) break;
+    }
+    return sec;
+  }
+
+  var notes = [], dur = 0;
+  for (var r = 0; r < raw.length; r++) {
+    var tm = tickToSec(raw[r].tick);
+    var d = Math.max(0.05, tickToSec(raw[r].tick + raw[r].durTicks) - tm);
+    notes.push({ time: tm, dur: d, note: raw[r].note, vel: raw[r].vel });
+    if (tm + d > dur) dur = tm + d;
+  }
+  notes.sort(function (a, b) { return a.time - b.time; });
+  return { notes: notes, duration: dur + 0.25 };
+}
+
+function loadMidiFile(file) {
+  var reader = new FileReader();
+  reader.onload = function () {
+    var track = null;
+    try { track = parseMidi(reader.result); } catch (err) { track = null; }
+    if (!track) {
+      S.msg = 'NO PUDE LEER ESE MIDI';
+      S.msgTimer = 2.2;
+      return;
+    }
+    MUSIC.track = track;
+    MUSIC.mode = 'midi';
+    MUSIC.enabled = true;
+    if (audioEl) { try { audioEl.pause(); } catch (e) {} }
+    musicRestart();
+    ensureAudio();
+    updateMusicGain();
+    var b = document.getElementById('btn-musica');
+    if (b) b.textContent = 'Música: sí';
+    var label = document.getElementById('midi-nombre');
+    if (label) label.textContent = file.name + ' · ' + track.notes.length + ' notas · ' + track.duration.toFixed(0) + ' s';
+    S.msg = 'SUENA: ' + file.name.replace(/\.(mid|midi)$/i, '').slice(0, 24);
+    S.msgTimer = 2.4;
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+/* ------------------------- estado ------------------------- */
+var S = {
+  mode: 'title',   // title | play | pause | levelclear | trofeo | over
+  t: 0,
+  score: 0,
+  best: Number(localStorage.getItem('spaceChunchosBest') || 0) || 0,
+  level: 1,
+  lives: 3,
+  player: null,
+  fleet: null,
+  barriers: [],
+  arrows: [],
+  bombs: [],
+  parts: [],
+  popups: [],
+  pulse: 0,
+  clearTimer: 0,
+  trofeoT: 0,
+  msg: '',
+  msgTimer: 0,
+  muted: false,
+  shake: 0
+};
+
+var TROFEO_DUR = 3.2;
+
+/* ------------------------- entrada ------------------------- */
+var keys = { left: false, right: false, fire: false };
+var ptr = { active: false, firing: false, x: W / 2 };
+
+window.addEventListener('keydown', function (e) {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].indexOf(e.code) >= 0) e.preventDefault();
+  if (e.repeat) return;
+  switch (e.code) {
+    case 'ArrowLeft': case 'KeyA': keys.left = true; break;
+    case 'ArrowRight': case 'KeyD': keys.right = true; break;
+    case 'Space':
+      keys.fire = true;
+      if (S.mode === 'title' || S.mode === 'over') startGame();
+      else if (S.mode === 'pause') S.mode = 'play';
+      else if (S.mode === 'trofeo' && S.trofeoT > 0.7) advanceLevel();
+      break;
+    case 'Enter': case 'NumpadEnter':
+      if (S.mode === 'title' || S.mode === 'over') startGame();
+      else if (S.mode === 'pause') S.mode = 'play';
+      else if (S.mode === 'trofeo' && S.trofeoT > 0.7) advanceLevel();
+      break;
+    case 'KeyP': case 'Escape': togglePause(); break;
+    case 'KeyM': toggleMute(); break;
+    case 'KeyN': toggleMusic(); break;
+  }
+}, { passive: false });
+
+window.addEventListener('keyup', function (e) {
+  switch (e.code) {
+    case 'ArrowLeft': case 'KeyA': keys.left = false; break;
+    case 'ArrowRight': case 'KeyD': keys.right = false; break;
+    case 'Space': keys.fire = false; break;
+  }
+});
+
+function toLocal(clientX) {
+  var r = canvas.getBoundingClientRect();
+  return (clientX - r.left) * (W / r.width);
+}
+canvas.addEventListener('pointerdown', function (e) {
+  canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
+  if (S.mode === 'title' || S.mode === 'over') { startGame(); return; }
+  if (S.mode === 'pause') { S.mode = 'play'; return; }
+  if (S.mode === 'trofeo') { if (S.trofeoT > 0.7) advanceLevel(); return; }
+  ptr.active = true; ptr.firing = true; ptr.x = toLocal(e.clientX);
+  e.preventDefault();
+});
+canvas.addEventListener('pointermove', function (e) {
+  if (ptr.active) ptr.x = toLocal(e.clientX);
+});
+window.addEventListener('pointerup', function () { ptr.active = false; ptr.firing = false; });
+window.addEventListener('pointercancel', function () { ptr.active = false; ptr.firing = false; });
+
+/* botones de música (fuera del canvas) */
+(function wireMusicUI() {
+  var btnMidi = document.getElementById('btn-midi');
+  var fileMidi = document.getElementById('midi-file');
+  var btnMus = document.getElementById('btn-musica');
+  var btnAudio = document.getElementById('btn-audio');
+  var fileAudio = document.getElementById('audio-file');
+  if (btnMidi && fileMidi) {
+    btnMidi.addEventListener('click', function () { fileMidi.click(); });
+    fileMidi.addEventListener('change', function () {
+      if (fileMidi.files && fileMidi.files[0]) loadMidiFile(fileMidi.files[0]);
+    });
+  }
+  if (btnAudio && fileAudio) {
+    btnAudio.addEventListener('click', function () { fileAudio.click(); });
+    fileAudio.addEventListener('change', function () {
+      if (fileAudio.files && fileAudio.files[0]) loadAudioFile(fileAudio.files[0]);
+    });
+  }
+  if (btnMus) btnMus.addEventListener('click', function () { toggleMusic(); });
+})();
+
+function togglePause() {
+  if (S.mode === 'play') S.mode = 'pause';
+  else if (S.mode === 'pause') S.mode = 'play';
+}
+function toggleMute() {
+  S.muted = !S.muted;
+  applyMusicState();
+  S.msg = S.muted ? 'SONIDO APAGADO' : 'SONIDO ENCENDIDO';
+  S.msgTimer = 1.2;
+}
+
+/* ------------------------- utilidades de dibujo ------------------------- */
+function rr(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y);
+  g.closePath();
+}
+
+/* ------------------------- fondo ------------------------- */
+var stars = [];
+for (var i = 0; i < 130; i++) {
+  stars.push({ x: rand(0, W), y: rand(0, H - 150), r: rand(0.4, 1.5), p: rand(0, 6.28), s: rand(0.5, 1.6) });
+}
+
+function makeRidge(seed, baseY, amp, step, color) {
+  var pts = [];
+  for (var x = -30; x <= W + 30; x += step) {
+    var y = baseY - (Math.sin(x * 0.0055 + seed) * 0.55 +
+                     Math.sin(x * 0.0121 + seed * 1.7) * 0.3 +
+                     Math.sin(x * 0.0281 + seed * 2.3) * 0.15) * amp;
+    pts.push([x, y]);
+  }
+  return { pts: pts, color: color };
+}
+var ridgeFar = makeRidge(1.7, GROUND - 26, 120, 26, '#080e24');
+var ridgeNear = makeRidge(4.3, GROUND - 2, 74, 22, '#050915');
+
+function drawBackground(t) {
+  var g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#04081a');
+  g.addColorStop(0.5, '#08102c');
+  g.addColorStop(1, '#101c46');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // estrellas
+  for (var i = 0; i < stars.length; i++) {
+    var s = stars[i];
+    ctx.globalAlpha = 0.22 + 0.4 * (0.5 + 0.5 * Math.sin(t * s.s + s.p));
+    ctx.fillStyle = '#cfe0ff';
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.2832); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // luna
+  var mg = ctx.createRadialGradient(843, 104, 6, 843, 104, 80);
+  mg.addColorStop(0, 'rgba(190,215,255,.22)');
+  mg.addColorStop(1, 'rgba(190,215,255,0)');
+  ctx.fillStyle = mg;
+  ctx.beginPath(); ctx.arc(843, 104, 80, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = '#dfe9ff';
+  ctx.beginPath(); ctx.arc(843, 104, 20, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = 'rgba(180,200,240,.35)';
+  ctx.beginPath(); ctx.arc(837, 98, 4.2, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.arc(849, 109, 3, 0, 6.2832); ctx.fill();
+
+  // cordilleras
+  drawRidge(ridgeFar);
+  drawRidge(ridgeNear);
+
+  // suelo
+  ctx.fillStyle = '#0a1026';
+  ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.strokeStyle = 'rgba(90,130,220,.35)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, GROUND + 0.5); ctx.lineTo(W, GROUND + 0.5); ctx.stroke();
+}
+function drawRidge(r) {
+  ctx.fillStyle = r.color;
+  ctx.beginPath();
+  ctx.moveTo(r.pts[0][0], r.pts[0][1]);
+  for (var i = 1; i < r.pts.length; i++) ctx.lineTo(r.pts[i][0], r.pts[i][1]);
+  ctx.lineTo(W + 30, H); ctx.lineTo(-30, H); ctx.closePath();
+  ctx.fill();
+}
+
+/* ------------------------- chuncho azul ------------------------- */
+var EXPRESSIONS = ['neutral', 'preocupado', 'triste', 'llorando', 'derrotado', 'sangrando', 'enojado'];
+// reparto con más chunchos sangrando (30%)
+var EXPR_POOL = ['neutral', 'neutral', 'preocupado', 'triste', 'llorando', 'derrotado', 'enojado',
+                 'sangrando', 'sangrando', 'sangrando'];
+
+/* Cara del chuncho: cada bicho trae su propia expresión */
+function drawChunchoFace(expr, phase) {
+  var EX = -6.5, DX = 6.5, Y = -8.5;
+  var t = phase;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  function pupil(x, y, r) {
+    ctx.fillStyle = '#0c1730';
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = 'rgba(220,235,255,.9)';
+    ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.4, r * 0.34, 0, 6.2832); ctx.fill();
+  }
+  function brow(x1, y1, x2, y2, w) {
+    ctx.strokeStyle = '#0c1730';
+    ctx.lineWidth = w || 1.9;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+  function closedEye(cx2, cy2, r, w) {
+    ctx.strokeStyle = '#0c1730';
+    ctx.lineWidth = w || 1.9;
+    ctx.beginPath(); ctx.arc(cx2, cy2 - r, r, 0, Math.PI); ctx.stroke();
+  }
+  function xEye(cx2, cy2, r, w) {
+    var q = r || 3.2;
+    ctx.strokeStyle = '#0c1730';
+    ctx.lineWidth = w || 2.1;
+    ctx.beginPath();
+    ctx.moveTo(cx2 - q, cy2 - q); ctx.lineTo(cx2 + q, cy2 + q);
+    ctx.moveTo(cx2 + q, cy2 - q); ctx.lineTo(cx2 - q, cy2 + q);
+    ctx.stroke();
+  }
+
+  switch (expr) {
+    case 'preocupado':
+      pupil(EX, Y - 0.6, 3.7);
+      pupil(DX, Y - 0.6, 3.7);
+      brow(-14, -13.2, -3.4, -20, 2.5);
+      brow(14, -13.2, 3.4, -20, 2.5);
+      ctx.fillStyle = 'rgba(150,210,255,.95)';
+      ctx.beginPath(); ctx.ellipse(14.2, -3 - Math.sin(t) * 1.2, 2.2, 3.1, 0, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(11.4, 0.4 + Math.cos(t) * 0.9, 1.2, 1.8, 0.3, 0, 6.2832); ctx.fill();
+      break;
+
+    case 'triste':
+      closedEye(EX, Y + 1, 4.4, 2.4);
+      closedEye(DX, Y + 1, 4.4, 2.4);
+      brow(-14.5, -13.6, -3.2, -17.8, 2.5);
+      brow(14.5, -13.6, 3.2, -17.8, 2.5);
+      ctx.fillStyle = 'rgba(121,200,255,.9)';
+      ctx.beginPath(); ctx.ellipse(-11.6, -3.2 + Math.sin(t) * 0.6, 1.7, 2.7, 0, 0, 6.2832); ctx.fill();
+      break;
+
+    case 'llorando':
+      closedEye(EX, Y + 1, 4.2, 2.3);
+      closedEye(DX, Y + 1, 4.2, 2.3);
+      brow(-14.5, -14.2, -3.4, -18.6, 2.5);
+      brow(14.5, -14.2, 3.4, -18.6, 2.5);
+      for (var l = -1; l <= 1; l += 2) {
+        var sx = l * 7.4;
+        var fin = 9 + (Math.sin(t * 2 + l) * 0.5 + 0.5) * 5;
+        ctx.strokeStyle = 'rgba(121,200,255,.8)';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.moveTo(sx, 0.4); ctx.lineTo(sx, fin); ctx.stroke();
+        ctx.fillStyle = '#79c8ff';
+        ctx.beginPath(); ctx.ellipse(sx, fin + 2, 2.1, 3, 0, 0, 6.2832); ctx.fill();
+      }
+      break;
+
+    case 'derrotado':
+      xEye(EX, Y, 4.4, 2.8);
+      xEye(DX, Y, 4.4, 2.8);
+      brow(-14, -11.6, -3.6, -14.6, 2.3);
+      brow(14, -11.6, 3.6, -14.6, 2.3);
+      break;
+
+    case 'sangrando':
+      // ojo inyectado
+      ctx.fillStyle = 'rgba(190,30,40,.3)';
+      ctx.beginPath(); ctx.arc(EX, Y, 5, 0, 6.2832); ctx.fill();
+      pupil(EX, Y + 0.4, 3.6);
+      closedEye(DX, Y, 3.8, 2.2);
+      // herida grande
+      ctx.strokeStyle = '#7d0d14';
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      ctx.moveTo(-5.6, -20);
+      ctx.lineTo(-6.2, -12.6);
+      ctx.lineTo(-9.4, -6.8);
+      ctx.stroke();
+      // sangre que chorrea
+      ctx.fillStyle = '#a1121b';
+      ctx.beginPath(); ctx.ellipse(-9.6, -4.4, 2.1, 3.2, 0.35, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(-10.2, 0.6 + Math.sin(t) * 0.7, 1.5, 2.4, 0, 0, 6.2832); ctx.fill();
+      // salpicadura
+      ctx.fillStyle = 'rgba(161,18,27,.55)';
+      ctx.beginPath(); ctx.ellipse(9.8, -17.2, 4.4, 2.6, 0.5, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(12.4, -13.4, 2, 1.4, 0.5, 0, 6.2832); ctx.fill();
+      break;
+
+    case 'enojado':
+      ctx.fillStyle = 'rgba(200,40,40,.16)';
+      ctx.beginPath(); ctx.arc(EX, Y, 6.4, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.arc(DX, Y, 6.4, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = '#0c1730';
+      ctx.beginPath(); ctx.ellipse(EX, Y + 1, 4.2, 3.1, 0, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(DX, Y + 1, 4.2, 3.1, 0, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = 'rgba(220,235,255,.9)';
+      ctx.beginPath(); ctx.arc(EX - 1, Y - 0.2, 1.1, 0, 6.2832); ctx.fill();
+      ctx.beginPath(); ctx.arc(DX - 1, Y - 0.2, 1.1, 0, 6.2832); ctx.fill();
+      brow(-14.5, -19.2, -3.4, -13.4, 3.1);
+      brow(14.5, -19.2, 3.4, -13.4, 3.1);
+      break;
+
+    default: // neutral
+      pupil(EX, Y, 4.1);
+      pupil(DX, Y, 4.1);
+      break;
+  }
+}
+
+function drawChuncho(cx, cy, size, phase, expr, alpha, fem, diaper) {
+  var s = size / 46;
+  ctx.save();
+  ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+  ctx.translate(cx, cy);
+  ctx.scale(s, s);
+
+  var flap = Math.sin(phase);
+
+  // alas
+  for (var k = -1; k <= 1; k += 2) {
+    ctx.save();
+    ctx.translate(k * 15, 1);
+    ctx.rotate(k * (0.22 + flap * 0.16));
+    ctx.fillStyle = '#14307d';
+    ctx.beginPath(); ctx.ellipse(k * 4, 0, 8.5, 16, 0, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = '#2a55c4';
+    ctx.beginPath(); ctx.ellipse(k * 5, -3, 5.5, 9, 0, 0, 6.2832); ctx.fill();
+    ctx.restore();
+  }
+
+  // penachos (orejas de chuncho)
+  ctx.fillStyle = '#1b3a92';
+  ctx.beginPath(); ctx.moveTo(-13, -15); ctx.lineTo(-21, -31); ctx.lineTo(-3, -20); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(13, -15); ctx.lineTo(21, -31); ctx.lineTo(3, -20); ctx.closePath(); ctx.fill();
+
+  // cuerpo
+  var bg = ctx.createLinearGradient(0, -22, 0, 22);
+  bg.addColorStop(0, '#5a86ee');
+  bg.addColorStop(0.55, '#2f5fd8');
+  bg.addColorStop(1, '#12307d');
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.ellipse(0, 0, 17, 21, 0, 0, 6.2832); ctx.fill();
+
+  // disco facial
+  ctx.fillStyle = '#dbe8ff';
+  ctx.beginPath(); ctx.arc(-7, -8.5, 8.2, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.arc(7, -8.5, 8.2, 0, 6.2832); ctx.fill();
+
+  // ojos según su expresión
+  drawChunchoFace(expr || 'neutral', phase);
+
+  // pico
+  ctx.fillStyle = '#f2a33c';
+  ctx.beginPath(); ctx.moveTo(-3.4, -2.6); ctx.lineTo(3.4, -2.6); ctx.lineTo(0, 4.6); ctx.closePath(); ctx.fill();
+
+  // la "U" roja
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#7d0f16';
+  ctx.lineWidth = 5.8;
+  ctx.beginPath();
+  ctx.moveTo(-6, 5);
+  ctx.lineTo(-6, 12);
+  ctx.arc(0, 12, 6, Math.PI, 0, true);
+  ctx.lineTo(6, 5);
+  ctx.stroke();
+  ctx.strokeStyle = '#e0242f';
+  ctx.lineWidth = 4.2;
+  ctx.beginPath();
+  ctx.moveTo(-6, 5);
+  ctx.lineTo(-6, 12);
+  ctx.arc(0, 12, 6, Math.PI, 0, true);
+  ctx.lineTo(6, 5);
+  ctx.stroke();
+
+  // patas
+  ctx.strokeStyle = '#f2a33c';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.moveTo(-6, 21); ctx.lineTo(-6, 25); ctx.moveTo(-9, 25); ctx.lineTo(-3, 25); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(6, 21); ctx.lineTo(6, 25); ctx.moveTo(3, 25); ctx.lineTo(9, 25); ctx.stroke();
+
+  // pañal (20% de los chunchos)
+  if (diaper) {
+    ctx.fillStyle = '#f4f8ff';
+    ctx.beginPath();
+    ctx.moveTo(-12.5, 13);
+    ctx.quadraticCurveTo(0, 17.5, 12.5, 13);
+    ctx.lineTo(11.5, 21);
+    ctx.quadraticCurveTo(0, 24.5, -11.5, 21);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(140,165,200,.7)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#9fc0ef';
+    ctx.fillRect(-4.5, 14.4, 9, 2.2);
+    ctx.strokeStyle = '#f2c14e';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.moveTo(4, 15.6); ctx.lineTo(8.4, 13.2); ctx.stroke();
+  }
+
+  // variante coqueta: delineador, pestañas, rubor, moño y corazones
+  if (fem) {
+    // delineador
+    ctx.strokeStyle = 'rgba(120,40,110,.55)';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath(); ctx.arc(-6.5, -9.1, 5.1, Math.PI * 1.03, Math.PI * 1.97); ctx.stroke();
+    ctx.beginPath(); ctx.arc(6.5, -9.1, 5.1, Math.PI * 1.03, Math.PI * 1.97); ctx.stroke();
+
+    // rubor
+    ctx.fillStyle = 'rgba(255,105,160,.5)';
+    ctx.beginPath(); ctx.ellipse(-11.8, -4, 4.4, 2.6, -0.2, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(11.8, -4, 4.4, 2.6, 0.2, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = 'rgba(255,170,200,.5)';
+    ctx.beginPath(); ctx.ellipse(-11.4, -4.4, 2.2, 1.2, -0.2, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(11.4, -4.4, 2.2, 1.2, 0.2, 0, 6.2832); ctx.fill();
+
+    // pestañas largas
+    ctx.strokeStyle = '#0c1730';
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.moveTo(-9.2, -11); ctx.lineTo(-12.4, -13.8);
+    ctx.moveTo(-10.7, -9.1); ctx.lineTo(-14.2, -10);
+    ctx.moveTo(-10.6, -7); ctx.lineTo(-14, -5.4);
+    ctx.moveTo(-9.2, -5.4); ctx.lineTo(-11.8, -3.2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(9.2, -11); ctx.lineTo(12.4, -13.8);
+    ctx.moveTo(10.7, -9.1); ctx.lineTo(14.2, -10);
+    ctx.moveTo(10.6, -7); ctx.lineTo(14, -5.4);
+    ctx.moveTo(9.2, -5.4); ctx.lineTo(11.8, -3.2);
+    ctx.stroke();
+
+    // lunar
+    ctx.fillStyle = '#0c1730';
+    ctx.beginPath(); ctx.arc(8.6, -3.2, 0.9, 0, 6.2832); ctx.fill();
+
+    // moño grande
+    ctx.fillStyle = '#ff77b0';
+    ctx.beginPath(); ctx.ellipse(-15, -21, 5.6, 3.9, -0.5, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-8.2, -19.4, 5.2, 3.6, 0.3, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = 'rgba(255,190,215,.8)';
+    ctx.beginPath(); ctx.ellipse(-16.4, -22.4, 2.2, 1.4, -0.6, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = '#e0407f';
+    ctx.beginPath(); ctx.arc(-11.6, -20.2, 2.3, 0, 6.2832); ctx.fill();
+
+    // corazones flotando
+    var corazon = function (hx, hy, esc) {
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.scale(esc, esc);
+      ctx.fillStyle = 'rgba(255,110,165,.9)';
+      ctx.beginPath();
+      ctx.moveTo(0, 2.6);
+      ctx.bezierCurveTo(-4.2, -0.6, -2.2, -4.2, 0, -1.8);
+      ctx.bezierCurveTo(2.2, -4.2, 4.2, -0.6, 0, 2.6);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    };
+    corazon(15.5, -18 + Math.sin(phase * 0.7) * 1.6, 1);
+    corazon(13.4, -25 + Math.cos(phase * 0.6) * 1.4, 0.62);
+  }
+
+  ctx.restore();
+}
+
+/* ------------------------- mapuche ------------------------- */
+var MAPUCHE_SCALE = 0.86;
+
+function drawMapuche(cx, feetY, t, o) {
+  o = o || {};
+  var bob = o.moving ? Math.sin(t * 11) * 1.7 : Math.sin(t * 3) * 0.8;
+
+  ctx.save();
+  ctx.translate(cx, feetY + bob);
+  ctx.scale(MAPUCHE_SCALE, MAPUCHE_SCALE);
+
+  // piernas
+  ctx.fillStyle = '#241a14';
+  rr(ctx, -10, -27, 7.5, 27, 3); ctx.fill();
+  rr(ctx, 2.5, -27, 7.5, 27, 3); ctx.fill();
+  ctx.fillStyle = '#3a2a1e';
+  rr(ctx, -12.5, -5, 11, 5.5, 2); ctx.fill();
+  rr(ctx, 1.5, -5, 11, 5.5, 2); ctx.fill();
+
+  // camiseta de Colo-Colo: blanca con banda negra al pecho
+  var jg = ctx.createLinearGradient(0, -58, 0, -25);
+  jg.addColorStop(0, '#ffffff');
+  jg.addColorStop(1, '#dee2e8');
+  ctx.fillStyle = jg;
+  ctx.beginPath();
+  ctx.moveTo(-17, -25); ctx.lineTo(17, -25);
+  ctx.lineTo(21, -58); ctx.lineTo(-21, -58);
+  ctx.closePath(); ctx.fill();
+
+  // banda negra horizontal
+  ctx.fillStyle = '#111318';
+  ctx.fillRect(-19.6, -45.5, 39.2, 9);
+  // cuello en V
+  ctx.beginPath();
+  ctx.moveTo(-9, -58.5); ctx.lineTo(0, -50); ctx.lineTo(9, -58.5);
+  ctx.lineTo(4.2, -58.5); ctx.lineTo(0, -54.5); ctx.lineTo(-4.2, -58.5);
+  ctx.closePath(); ctx.fill();
+  // ruedo
+  ctx.fillRect(-17.4, -27.4, 34.8, 2.6);
+  // escudo
+  ctx.beginPath(); ctx.arc(9.8, -34, 3.3, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(9.8, -34, 1.5, 0, 6.2832); ctx.fill();
+
+  // brazos alzados hacia el arco
+  ctx.strokeStyle = '#b87a4c';
+  ctx.lineWidth = 6.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-13, -56); ctx.lineTo(-18, -100); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(13, -56); ctx.lineTo(18, -100); ctx.stroke();
+
+  // mangas blancas cortas con puño negro
+  ctx.fillStyle = '#fbfcfd';
+  rr(ctx, -19.5, -60, 11.5, 15, 4); ctx.fill();
+  rr(ctx, 8, -60, 11.5, 15, 4); ctx.fill();
+  ctx.fillStyle = '#111318';
+  rr(ctx, -19.5, -49.6, 11.5, 4.2, 2); ctx.fill();
+  rr(ctx, 8, -49.6, 11.5, 4.2, 2); ctx.fill();
+
+  // pelo
+  ctx.fillStyle = '#120d0a';
+  ctx.beginPath(); ctx.ellipse(0, -69, 13, 14, 0, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-11, -64); ctx.lineTo(-14.5, -44); ctx.lineTo(-5, -54); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(11, -64); ctx.lineTo(14.5, -44); ctx.lineTo(5, -54); ctx.closePath(); ctx.fill();
+
+  // cara
+  ctx.fillStyle = '#c98d5c';
+  ctx.beginPath(); ctx.ellipse(0, -68, 10.2, 11.4, 0, 0, 6.2832); ctx.fill();
+
+  // ojos y boca
+  ctx.fillStyle = '#1b1210';
+  ctx.beginPath(); ctx.arc(-3.7, -69, 1.55, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.arc(3.7, -69, 1.55, 0, 6.2832); ctx.fill();
+  ctx.strokeStyle = '#8a5232'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(-3, -62.5); ctx.lineTo(3, -62.5); ctx.stroke();
+
+  // cintillo blanco
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(-10.6, -75.4); ctx.lineTo(10.6, -75.4);
+  ctx.lineTo(10.6, -70.8); ctx.lineTo(-10.6, -70.8);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#a3222b';
+  ctx.fillRect(-10.6, -73.6, 21.2, 1.2);
+  // placa de plata al frente
+  ctx.fillStyle = '#dde6f1';
+  ctx.beginPath(); ctx.arc(0, -73.1, 2.7, 0, 6.2832); ctx.fill();
+  ctx.strokeStyle = '#93a4b8'; ctx.lineWidth = 0.9;
+  ctx.beginPath(); ctx.arc(0, -73.1, 2.7, 0, 6.2832); ctx.stroke();
+
+  // manos
+  ctx.fillStyle = '#b87a4c';
+  ctx.beginPath(); ctx.arc(-18, -101, 3.8, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.arc(18, -101, 3.8, 0, 6.2832); ctx.fill();
+
+  // arco: madera clara con contorno oscuro
+  if (o.arco !== false) {
+    ctx.strokeStyle = '#4a2c12';
+    ctx.lineWidth = 6.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, -90, 28, -0.8 * Math.PI, -0.2 * Math.PI);
+    ctx.stroke();
+    ctx.strokeStyle = '#c08a4a';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.arc(0, -90, 28, -0.8 * Math.PI, -0.2 * Math.PI);
+    ctx.stroke();
+    // cuerda entre las puntas
+    ctx.strokeStyle = 'rgba(232,240,252,.9)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-22.65, -106.46);
+    ctx.lineTo(22.65, -106.46);
+    ctx.stroke();
+  }
+
+  // destello al disparar
+  if (o.flash) {
+    var fg = ctx.createRadialGradient(0, -118, 1, 0, -118, 20);
+    fg.addColorStop(0, 'rgba(255,240,190,.95)');
+    fg.addColorStop(1, 'rgba(255,200,90,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.arc(0, -118, 20, 0, 6.2832); ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+/* ------------------ copa: Huemul de Plata ------------------ */
+// Copa del campeón del fútbol chileno: plata en forma de cabeza de
+// huemul, base de roble y placa dorada (versión de arcade).
+function drawTrophy(x, baseY, s, glow) {
+  ctx.save();
+  ctx.translate(x, baseY);
+  ctx.scale(s, s);
+
+  if (glow > 0) {
+    var gg = ctx.createRadialGradient(0, -42, 5, 0, -42, 66);
+    gg.addColorStop(0, 'rgba(255,241,196,' + (0.38 * glow).toFixed(3) + ')');
+    gg.addColorStop(1, 'rgba(255,220,140,0)');
+    ctx.fillStyle = gg;
+    ctx.beginPath(); ctx.arc(0, -42, 66, 0, 6.2832); ctx.fill();
+  }
+
+  // plinto de roble
+  var wood = ctx.createLinearGradient(-23, 0, 23, 0);
+  wood.addColorStop(0, '#2e1c0f');
+  wood.addColorStop(0.34, '#8b5a2f');
+  wood.addColorStop(0.6, '#5e3a1c');
+  wood.addColorStop(1, '#241408');
+  ctx.fillStyle = wood;
+  rr(ctx, -23, -17, 46, 17, 3.2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,205,150,.22)';
+  ctx.lineWidth = 1;
+  rr(ctx, -23, -17, 46, 17, 3.2); ctx.stroke();
+
+  // placa dorada del campeón
+  var gold = ctx.createLinearGradient(0, -14, 0, -6);
+  gold.addColorStop(0, '#ffeeb4');
+  gold.addColorStop(0.45, '#d9ac41');
+  gold.addColorStop(1, '#8a6320');
+  ctx.fillStyle = gold;
+  rr(ctx, -15, -14, 30, 8, 1.6); ctx.fill();
+  ctx.fillStyle = 'rgba(70,44,10,.72)';
+  ctx.fillRect(-10.5, -11, 7, 1.3);
+  ctx.fillRect(1.5, -11, 7, 1.3);
+  ctx.fillRect(-5.5, -8.6, 11, 1.1);
+
+  // pie y fuste de plata
+  var silver = ctx.createLinearGradient(-16, 0, 16, 0);
+  silver.addColorStop(0, '#6c7b91');
+  silver.addColorStop(0.28, '#e9f1fb');
+  silver.addColorStop(0.5, '#ffffff');
+  silver.addColorStop(0.72, '#a9bacd');
+  silver.addColorStop(1, '#5e6d84');
+  ctx.fillStyle = silver;
+  ctx.beginPath();
+  ctx.moveTo(-15, -16);
+  ctx.quadraticCurveTo(-13.5, -21.5, -6, -25.5);
+  ctx.lineTo(6, -25.5);
+  ctx.quadraticCurveTo(13.5, -21.5, 15, -16);
+  ctx.closePath(); ctx.fill();
+
+  rr(ctx, -3.6, -36, 7.2, 11, 2.4); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, -30, 5.6, 2.6, 0, 0, 6.2832); ctx.fill();
+
+  // cuerpo: copa inspirada en la cabeza del huemul
+  var bowl = ctx.createLinearGradient(-23, 0, 23, 0);
+  bowl.addColorStop(0, '#61708a');
+  bowl.addColorStop(0.22, '#dfe9f6');
+  bowl.addColorStop(0.42, '#ffffff');
+  bowl.addColorStop(0.66, '#c3d2e4');
+  bowl.addColorStop(0.86, '#8395ad');
+  bowl.addColorStop(1, '#55647c');
+  ctx.fillStyle = bowl;
+  ctx.beginPath();
+  ctx.moveTo(-5.5, -35);
+  ctx.bezierCurveTo(-8, -43, -17, -50, -22, -59);
+  ctx.lineTo(-22.5, -62);
+  ctx.lineTo(22.5, -62);
+  ctx.lineTo(22, -59);
+  ctx.bezierCurveTo(17, -50, 8, -43, 5.5, -35);
+  ctx.closePath(); ctx.fill();
+
+  // borde de la copa
+  ctx.fillStyle = '#f4f9ff';
+  ctx.beginPath(); ctx.ellipse(0, -62, 22.5, 4.6, 0, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = '#43526a';
+  ctx.beginPath(); ctx.ellipse(0, -62.4, 19.2, 3, 0, 0, 6.2832); ctx.fill();
+
+  // orejas de huemul
+  ctx.fillStyle = bowl;
+  ctx.beginPath();
+  ctx.moveTo(-21, -61);
+  ctx.bezierCurveTo(-30, -63.5, -34.5, -68.5, -33.5, -75);
+  ctx.bezierCurveTo(-30, -72.5, -25, -68, -18.5, -64);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(21, -61);
+  ctx.bezierCurveTo(30, -63.5, 34.5, -68.5, 33.5, -75);
+  ctx.bezierCurveTo(30, -72.5, 25, -68, 18.5, -64);
+  ctx.closePath(); ctx.fill();
+
+  // emblema
+  ctx.fillStyle = 'rgba(255,255,255,.92)';
+  ctx.beginPath(); ctx.arc(0, -49, 4.2, 0, 6.2832); ctx.fill();
+  ctx.strokeStyle = '#7d8ea6'; ctx.lineWidth = 0.8;
+  ctx.beginPath(); ctx.arc(0, -49, 4.2, 0, 6.2832); ctx.stroke();
+  ctx.fillStyle = '#a3222b';
+  ctx.beginPath(); ctx.arc(0, -49, 1.8, 0, 6.2832); ctx.fill();
+
+  // brillo del cuerpo
+  ctx.fillStyle = 'rgba(255,255,255,.5)';
+  ctx.beginPath();
+  ctx.moveTo(-13.5, -56);
+  ctx.bezierCurveTo(-11, -48, -7, -43, -4, -38);
+  ctx.lineTo(-1.5, -38);
+  ctx.bezierCurveTo(-5, -44, -9, -50, -11.5, -57.5);
+  ctx.closePath(); ctx.fill();
+
+  ctx.restore();
+}
+
+// Copa Libertadores de América: balón de plata con banda y asas,
+// futbolista en la punta y pedestal de cedro con placas de campeones.
+function drawLibertadores(x, baseY, s, glow) {
+  ctx.save();
+  ctx.translate(x, baseY);
+  ctx.scale(s, s);
+
+  if (glow > 0) {
+    var gg = ctx.createRadialGradient(0, -55, 6, 0, -55, 86);
+    gg.addColorStop(0, 'rgba(255,241,196,' + (0.4 * glow).toFixed(3) + ')');
+    gg.addColorStop(1, 'rgba(255,220,140,0)');
+    ctx.fillStyle = gg;
+    ctx.beginPath(); ctx.arc(0, -55, 86, 0, 6.2832); ctx.fill();
+  }
+
+  // pedestal de cedro
+  var wood = ctx.createLinearGradient(-17, 0, 17, 0);
+  wood.addColorStop(0, '#2a1809');
+  wood.addColorStop(0.32, '#8a5a2d');
+  wood.addColorStop(0.58, '#5c3618');
+  wood.addColorStop(1, '#201207');
+  ctx.fillStyle = wood;
+  rr(ctx, -17, -30, 34, 30, 3.4); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,205,150,.22)';
+  ctx.lineWidth = 1;
+  rr(ctx, -17, -30, 34, 30, 3.4); ctx.stroke();
+
+  // placas de campeones
+  for (var fy = 0; fy < 5; fy++) {
+    for (var fx = 0; fx < 3; fx++) {
+      var px = -12.2 + fx * 8.4;
+      var py = -26.6 + fy * 5.2;
+      ctx.fillStyle = (fy === 4 && fx === 1) ? '#ffe6a2' : '#cd9f45';
+      rr(ctx, px, py, 7, 3.4, 1); ctx.fill();
+      ctx.fillStyle = 'rgba(60,40,10,.55)';
+      ctx.fillRect(px + 1.2, py + 1.4, 4.6, 0.8);
+    }
+  }
+
+  // acero de la copa
+  var steel = ctx.createLinearGradient(-36, 0, 36, 0);
+  steel.addColorStop(0, '#6a7990');
+  steel.addColorStop(0.22, '#e2ecf8');
+  steel.addColorStop(0.46, '#ffffff');
+  steel.addColorStop(0.72, '#c2d0e2');
+  steel.addColorStop(1, '#5c6b82');
+
+  // collar del pedestal
+  ctx.fillStyle = steel;
+  ctx.beginPath();
+  ctx.moveTo(-12, -29.4);
+  ctx.lineTo(12, -29.4);
+  ctx.lineTo(8.6, -34.5);
+  ctx.lineTo(-8.6, -34.5);
+  ctx.closePath(); ctx.fill();
+
+  // asas: salen del ecuador y vuelven al balón cerca de la punta
+  ctx.strokeStyle = steel;
+  ctx.lineWidth = 6.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-19, -54);
+  ctx.bezierCurveTo(-36, -54, -42, -66, -12, -72);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(19, -54);
+  ctx.bezierCurveTo(36, -54, 42, -66, 12, -72);
+  ctx.stroke();
+
+  // esfera (balón)
+  var ball = ctx.createRadialGradient(-7, -62, 3, 0, -55, 26);
+  ball.addColorStop(0, '#ffffff');
+  ball.addColorStop(0.4, '#e6eef9');
+  ball.addColorStop(0.75, '#b9c8dc');
+  ball.addColorStop(1, '#67768d');
+  ctx.fillStyle = ball;
+  ctx.beginPath(); ctx.arc(0, -55, 20, 0, 6.2832); ctx.fill();
+
+  // paños del balón, apenas insinuados
+  ctx.strokeStyle = 'rgba(74,90,114,.1)';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath(); ctx.ellipse(0, -55, 13, 18.6, 0, 0, 6.2832); ctx.stroke();
+
+  // banda central
+  ctx.fillStyle = '#cfdcec';
+  ctx.fillRect(-20, -57.4, 40, 4.8);
+  ctx.fillStyle = 'rgba(64,80,102,.5)';
+  ctx.fillRect(-20, -57.4, 40, 0.9);
+  ctx.fillRect(-20, -53.5, 40, 0.9);
+  ctx.fillStyle = 'rgba(60,76,98,.65)';
+  for (var i = 0; i < 5; i++) ctx.fillRect(-13 + i * 5.4, -56, 3.2, 1.6);
+
+  // remate
+  ctx.fillStyle = steel;
+  ctx.beginPath(); ctx.ellipse(0, -74.6, 6.2, 2.2, 0, 0, 6.2832); ctx.fill();
+  rr(ctx, -3.2, -78.4, 6.4, 4, 1.6); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, -79, 5.2, 2, 0, 0, 6.2832); ctx.fill();
+
+  // futbolista de bronce en la punta
+  ctx.strokeStyle = '#c9ab74';
+  ctx.fillStyle = '#c9ab74';
+  ctx.lineWidth = 1.7;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-0.6, -79.4); ctx.lineTo(-1, -83.6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-1, -83.6); ctx.lineTo(4.6, -81.6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-1, -83.6); ctx.lineTo(-2.4, -88.4); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-2, -87.4); ctx.lineTo(2.6, -86.2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-2, -87.4); ctx.lineTo(-5.4, -85.6); ctx.stroke();
+  ctx.beginPath(); ctx.arc(-2.9, -90, 1.6, 0, 6.2832); ctx.fill();
+
+  // brillo
+  ctx.fillStyle = 'rgba(255,255,255,.5)';
+  ctx.beginPath(); ctx.ellipse(-9, -64, 4.6, 7.4, -0.5, 0, 6.2832); ctx.fill();
+
+  ctx.restore();
+}
+
+function drawPresenterHand(hx, hy, alpha) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // manga del presentador, desde el borde derecho
+  ctx.strokeStyle = '#1d2745';
+  ctx.lineWidth = 23;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(W + 48, hy + 16);
+  ctx.lineTo(hx + 12, hy + 3);
+  ctx.stroke();
+
+  // puño
+  ctx.fillStyle = '#e8bb92';
+  rr(ctx, hx - 11, hy - 10, 23, 21, 9); ctx.fill();
+  ctx.strokeStyle = '#b9855c';
+  ctx.lineWidth = 1;
+  rr(ctx, hx - 11, hy - 10, 23, 21, 9); ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawGripFingers(hx, hy, alpha) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#e8bb92';
+  ctx.strokeStyle = '#b9855c';
+  ctx.lineWidth = 0.9;
+  for (var i = 0; i < 3; i++) {
+    rr(ctx, hx - 14, hy - 7 + i * 6, 9, 5, 2.5); ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawTrophySparkles(cx, cy, t) {
+  for (var i = 0; i < 8; i++) {
+    var a = i * 2.399 + t * 0.8;
+    var r = 30 + (i % 3) * 16 + Math.sin(t * 2.1 + i) * 6;
+    var x = cx + Math.cos(a) * r;
+    var y = cy + Math.sin(a) * r * 0.78;
+    var tw = Math.abs(Math.sin(t * 3.3 + i * 1.7));
+    if (tw < 0.25) continue;
+    var sz = 1.6 + tw * 3.4;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(255,240,190,' + (0.35 + tw * 0.6).toFixed(2) + ')';
+    ctx.beginPath();
+    ctx.moveTo(0, -sz); ctx.lineTo(sz * 0.32, 0); ctx.lineTo(0, sz); ctx.lineTo(-sz * 0.32, 0);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-sz, 0); ctx.lineTo(0, sz * 0.32); ctx.lineTo(sz, 0); ctx.lineTo(0, -sz * 0.32);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+}
+
+// Escena corta: el presentador entrega la copa al mapuche.
+function drawTrophyScene() {
+  var p = S.player;
+  if (!p) return;
+  var k = S.trofeoT;
+  var bob = Math.sin(S.t * 3) * 0.8;
+
+  // altura de las manos del mapuche
+  var baseY = p.y + bob - 101 * MAPUCHE_SCALE + 1;
+  var startX = p.x + 250;
+
+  // el presentador entra desde la derecha
+  var e = 1 - Math.pow(1 - clamp(k / 0.8, 0, 1), 3);
+  var x = startX + (p.x - startX) * e;
+
+  // la copa queda apoyada en las manos, con un vaivén leve
+  var ct = Math.max(0, k - 1.15);
+  var tilt = Math.sin(ct * 1.7) * 0.04 * clamp(ct / 0.7, 0, 1);
+  var y = baseY;
+
+  // la Libertadores se entrega en los niveles 10, 20, 30...
+  var libertadores = S.level % 10 === 0;
+
+  // la mano sostiene la base y se retira
+  var out = clamp((k - 0.8) / 0.5, 0, 1);
+  var handAlpha = 1 - out;
+  var hx = x + 26 + out * out * 320;
+  var hy = y - 8;
+
+  if (handAlpha > 0.02) drawPresenterHand(hx, hy, handAlpha);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(tilt);
+  if (libertadores) drawLibertadores(0, 0, 0.9, clamp((k - 0.9) / 0.5, 0, 1));
+  else drawTrophy(0, 0, MAPUCHE_SCALE, clamp((k - 0.9) / 0.5, 0, 1));
+  ctx.restore();
+  if (handAlpha > 0.02) drawGripFingers(hx, hy, handAlpha);
+
+  drawTrophySparkles(x, y - (libertadores ? 52 : 46), S.t);
+
+  var ta = clamp((k - 0.75) / 0.4, 0, 1) * clamp((TROFEO_DUR - k) / 0.35, 0, 1);
+  if (ta > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = ta;
+    ctx.textAlign = 'center';
+    var tx = clamp(x, 210, W - 210);
+    ctx.font = '700 13px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#b9c8e6';
+    ctx.fillText(libertadores ? 'Copa Libertadores de América' : 'Copa Huemul de Plata', tx, y - (libertadores ? 134 : 112));
+    ctx.font = '800 34px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillText('¡NIVEL ' + S.level + ' SUPERADO!', tx, y - (libertadores ? 99 : 82));
+    ctx.restore();
+  }
+}
+
+/* ------------------------- balística ------------------------- */
+function drawArrow(x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = '#e8d8b0';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(0, 13); ctx.lineTo(0, -13); ctx.stroke();
+
+  ctx.fillStyle = '#e6eefc';
+  ctx.beginPath(); ctx.moveTo(0, -21); ctx.lineTo(-4.6, -10); ctx.lineTo(4.6, -10); ctx.closePath(); ctx.fill();
+
+  ctx.strokeStyle = '#c0563b';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, 8); ctx.lineTo(-5.5, 17);
+  ctx.moveTo(0, 8); ctx.lineTo(5.5, 17);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* los chunchos no disparan bolitas: disparan caca */
+function drawPoop(x, y, t) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1.18, 1.18);
+
+  var g = ctx.createLinearGradient(0, -10, 0, 8);
+  g.addColorStop(0, '#b07a36');
+  g.addColorStop(0.55, '#8a5a2b');
+  g.addColorStop(1, '#5a3410');
+  ctx.fillStyle = g;
+
+  // tres masas apiladas y la punta
+  ctx.beginPath(); ctx.ellipse(0, 4.6, 8.2, 4.6, 0, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, 0.6, 6.5, 3.7, 0, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, -2.9, 4.5, 2.9, 0, 0, 6.2832); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-1.9, -5.2); ctx.lineTo(0, -9.6); ctx.lineTo(1.9, -5.2);
+  ctx.closePath(); ctx.fill();
+
+  // brillos
+  ctx.fillStyle = 'rgba(255,232,190,.4)';
+  ctx.beginPath(); ctx.ellipse(-2.6, 1.2, 1.9, 1.1, -0.45, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(-1.7, -3.6, 1.1, 0.7, -0.4, 0, 6.2832); ctx.fill();
+
+  // tufo y moscas
+  ctx.strokeStyle = 'rgba(170,205,135,.6)';
+  ctx.lineWidth = 1.25;
+  var w = Math.sin(t * 6) * 1.8;
+  ctx.beginPath();
+  ctx.moveTo(-6.5, -12.5);
+  ctx.quadraticCurveTo(-10 + w, -8.5, -7, -5.5);
+  ctx.moveTo(6.5, -13.5);
+  ctx.quadraticCurveTo(10 - w, -9.5, 7, -6.5);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(40,45,30,.85)';
+  ctx.beginPath();
+  ctx.arc(-9 + w * 0.6, -11 + Math.sin(t * 9) * 0.9, 0.95, 0, 6.2832);
+  ctx.arc(9.4 - w * 0.6, -12.4 + Math.cos(t * 8) * 0.9, 0.95, 0, 6.2832);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/* ------------------------- partículas ------------------------- */
+function spawnParts(x, y, n, colors, power) {
+  for (var i = 0; i < n; i++) {
+    var a = rand(0, 6.2832), sp = rand(30, 90) * (power || 1);
+    S.parts.push({
+      x: x, y: y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 20,
+      life: rand(0.35, 0.9), max: 0.9,
+      size: rand(1.4, 3.6),
+      color: colors[(Math.random() * colors.length) | 0]
+    });
+  }
+}
+function updateParts(dt) {
+  for (var i = S.parts.length - 1; i >= 0; i--) {
+    var p = S.parts[i];
+    p.life -= dt;
+    if (p.life <= 0) { S.parts.splice(i, 1); continue; }
+    p.vy += 220 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+}
+function drawParts() {
+  for (var i = 0; i < S.parts.length; i++) {
+    var p = S.parts[i];
+    ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 6.2832); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+var BLUE = ['#5a86ee', '#2f5fd8', '#dbe8ff', '#ffffff'];
+var BROWN = ['#8a5a2b', '#6b421d', '#4a2c12', '#a5743c'];
+var ORANGE = ['#f2a33c', '#ffd08a', '#ffffff'];
+
+/* Puntaje activo: suma, pulso del marcador y número flotante */
+function addScore(pts, x, y, label) {
+  S.score += pts;
+  S.pulse = 0.5;
+  S.popups.push({ x: x, y: y, text: (label || '+') + pts, life: 0.95, max: 0.95 });
+}
+function updatePopups(dt) {
+  for (var i = S.popups.length - 1; i >= 0; i--) {
+    var p = S.popups[i];
+    p.life -= dt;
+    p.y -= 34 * dt;
+    if (p.life <= 0) S.popups.splice(i, 1);
+  }
+  if (S.pulse > 0) S.pulse = Math.max(0, S.pulse - dt * 1.7);
+}
+function drawPopups() {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 22px "Segoe UI", system-ui, sans-serif';
+  ctx.lineJoin = 'round';
+  for (var i = 0; i < S.popups.length; i++) {
+    var p = S.popups[i];
+    ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+    ctx.strokeStyle = 'rgba(3,6,18,.9)';
+    ctx.lineWidth = 4;
+    ctx.strokeText(p.text, p.x, p.y);
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+/* ------------------------- flota ------------------------- */
+function makeFleet(level) {
+  var cols = 9;
+  var rows = Math.min(4 + Math.floor((level - 1) / 3), 7);
+  var gapX = 72, gapY = 58, startY = 98;
+  var startX = W / 2 - ((cols - 1) * gapX) / 2;
+  var list = [];
+  for (var r = 0; r < rows; r++) {
+    for (var c = 0; c < cols; c++) {
+      var fem = ((r * 9 + c + level * 7) % 10 === 0);
+      var diaper = ((r * 7 + c + level * 2) % 5 === 0);
+      list.push({
+        x: startX + c * gapX,
+        y: startY + r * gapY,
+        row: r, col: c,
+        alive: true,
+        phase: rand(0, 6.2832),
+        fem: fem,
+        diaper: diaper,
+        expr: fem ? 'neutral' : EXPR_POOL[(r * 4 + c + level * 3) % EXPR_POOL.length]
+      });
+    }
+  }
+  return {
+    list: list, rows: rows, cols: cols,
+    dir: 1,
+    baseSpeed: 30 + level * 7,
+    drop: 16,
+    fireTimer: 1.7,
+    total: list.length
+  };
+}
+
+function aliveEnemies() {
+  var out = [];
+  if (!S.fleet) return out;
+  for (var i = 0; i < S.fleet.list.length; i++) if (S.fleet.list[i].alive) out.push(S.fleet.list[i]);
+  return out;
+}
+
+/* ------------------- barricadas de neumáticos ------------------- */
+var TIRE_RX = 12, TIRE_RY = 8;
+var BARRIER_Y = GROUND - 136;   // borde inferior de la barricada
+
+function makeBarriers() {
+  var centros = [150, 350, 550, 750];
+  var filas = [
+    { dy: -8,  xs: [-40, -22, 22, 40] },   // deja el hueco central para disparar
+    { dy: -25, xs: [-31, -11, 11, 31] },
+    { dy: -42, xs: [-21, 0, 21] }
+  ];
+  var out = [];
+  for (var c = 0; c < centros.length; c++) {
+    var bar = { x: centros[c], y: BARRIER_Y, tires: [], phase: rand(0, 6.2832) };
+    for (var r = 0; r < filas.length; r++) {
+      for (var i = 0; i < filas[r].xs.length; i++) {
+        var ox = filas[r].xs[i];
+        bar.tires.push({
+          x: centros[c] + ox,
+          y: BARRIER_Y + filas[r].dy,
+          alive: true,
+          top: r === 2 || (r === 1 && Math.abs(ox) > 20),
+          phase: rand(0, 6.2832)
+        });
+      }
+    }
+    out.push(bar);
+  }
+  return out;
+}
+
+function destroyTire(bar, tire, quiet) {
+  if (!tire.alive) return;
+  tire.alive = false;
+  spawnParts(tire.x, tire.y, 7, ['#1b1b1f', '#33333a', '#0c0c10', '#ff9a3c'], 0.9);
+  if (!quiet) sfx.tire();
+}
+
+function hitBarriers(px, py, pad) {
+  for (var b = 0; b < S.barriers.length; b++) {
+    var bar = S.barriers[b];
+    for (var i = 0; i < bar.tires.length; i++) {
+      var tr = bar.tires[i];
+      if (!tr.alive) continue;
+      var dx = (px - tr.x) / (TIRE_RX + pad);
+      var dy = (py - tr.y) / (TIRE_RY + pad);
+      if (dx * dx + dy * dy <= 1) {
+        destroyTire(bar, tr);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/* ------------------------- juego ------------------------- */
+function newPlayer() {
+  return {
+    x: W / 2, y: PLAYER_FEET,
+    cool: 0, inv: 0, flash: 0, moving: false
+  };
+}
+
+function startGame() {
+  S.mode = 'play';
+  S.score = 0;
+  S.level = 1;
+  S.lives = 3;
+  S.player = newPlayer();
+  S.fleet = makeFleet(1);
+  S.barriers = makeBarriers();
+  S.arrows.length = 0;
+  S.bombs.length = 0;
+  S.parts.length = 0;
+  S.popups.length = 0;
+  S.pulse = 0;
+  S.clearTimer = 0;
+  S.shake = 0;
+  S.msg = '¡A DEFENDER!';
+  S.msgTimer = 1.3;
+  beep(520, 0.1, 'square', 0.05);
+}
+
+function advanceLevel() {
+  S.level++;
+  S.fleet = makeFleet(S.level);
+  S.barriers = makeBarriers();
+  S.arrows.length = 0;
+  S.bombs.length = 0;
+  S.trofeoT = 0;
+  S.mode = 'play';
+  S.msg = 'NIVEL ' + S.level;
+  S.msgTimer = 1.4;
+  sfx.level();
+}
+
+/* entrega del Huemul de Plata entre nivel y nivel */
+function startTrophy() {
+  S.mode = 'trofeo';
+  S.trofeoT = 0;
+  if (S.player) S.player.moving = false;
+  sfx.copa();
+}
+
+function saveBest() {
+  if (S.score > S.best) {
+    S.best = S.score;
+    try { localStorage.setItem('spaceChunchosBest', String(S.best)); } catch (e) {}
+  }
+}
+
+function fire() {
+  var p = S.player;
+  S.arrows.push({ x: p.x, y: p.y - 108, vy: -780 });
+  p.cool = 0.255;
+  p.flash = 0.08;
+  sfx.shoot();
+}
+
+function hitPlayer() {
+  var p = S.player;
+  if (p.inv > 0) return;
+  S.lives--;
+  S.shake = 12;
+  spawnParts(p.x, p.y - 40, 22, ['#c98d5c', '#8a5a2b', '#4a2c12', '#a3222b'], 1.2);
+  sfx.hurt();
+  if (S.lives <= 0) {
+    saveBest();
+    S.mode = 'over';
+    sfx.over();
+  } else {
+    p.inv = 2.0;
+    S.bombs.length = 0;
+    p.x = W / 2;
+  }
+}
+
+function gameOverByFleet() {
+  saveBest();
+  S.mode = 'over';
+  sfx.over();
+}
+
+/* ------------------------- update ------------------------- */
+function update(dt) {
+  S.t += dt;
+  if (S.shake > 0) S.shake = Math.max(0, S.shake - dt * 55);
+  if (S.msgTimer > 0) S.msgTimer -= dt;
+  updateParts(dt);
+  updatePopups(dt);
+
+  if (S.mode === 'levelclear') {
+    S.clearTimer -= dt;
+    if (S.clearTimer <= 0) startTrophy();
+    return;
+  }
+  if (S.mode === 'trofeo') {
+    S.trofeoT += dt;
+    if (S.trofeoT >= TROFEO_DUR) advanceLevel();
+    return;
+  }
+  if (S.mode !== 'play') return;
+
+  var p = S.player;
+  var speed = 355;
+
+  // movimiento
+  var mv = 0;
+  if (keys.left) mv -= 1;
+  if (keys.right) mv += 1;
+
+  if (mv !== 0) {
+    p.x += mv * speed * dt;
+    p.moving = true;
+  } else if (ptr.active) {
+    var d = ptr.x - p.x;
+    if (Math.abs(d) > 2) { p.x += clamp(d, -speed * dt, speed * dt); p.moving = true; }
+    else p.moving = false;
+  } else {
+    p.moving = false;
+  }
+  p.x = clamp(p.x, 34, W - 34);
+
+  if (p.cool > 0) p.cool -= dt;
+  if (p.inv > 0) p.inv -= dt;
+  if (p.flash > 0) p.flash -= dt;
+
+  if ((keys.fire || ptr.firing) && p.cool <= 0 && S.arrows.length < 4) fire();
+
+  // flechas
+  for (var i = S.arrows.length - 1; i >= 0; i--) {
+    var a = S.arrows[i];
+    var ay0 = a.y;
+    a.y += a.vy * dt;
+    if (a.y < -30) { S.arrows.splice(i, 1); continue; }
+
+    // flecha vs barricada
+    if (hitBarriers(a.x, a.y, 2) || hitBarriers(a.x, (a.y + ay0) / 2, 2)) { S.arrows.splice(i, 1); continue; }
+
+    // flecha vs bomba
+    var broke = false;
+    for (var b = S.bombs.length - 1; b >= 0; b--) {
+      var bm = S.bombs[b];
+      if (Math.abs(bm.x - a.x) < 11 && Math.abs(bm.y - a.y) < 15) {
+        spawnParts(bm.x, bm.y, 9, BROWN, 0.8);
+        S.bombs.splice(b, 1);
+        S.arrows.splice(i, 1);
+        broke = true;
+        beep(660, 0.06, 'square', 0.035, 880);
+        break;
+      }
+    }
+    if (broke) continue;
+
+    // flecha vs chuncho
+    var list = S.fleet.list;
+    for (var j = 0; j < list.length; j++) {
+      var e = list[j];
+      if (!e.alive) continue;
+      if (Math.abs(e.x - a.x) < 25 && Math.abs(e.y - a.y) < 24) {
+        e.alive = false;
+        var pts = 10 + (S.fleet.rows - 1 - e.row) * 10;
+        addScore(pts, e.x, e.y - 4);
+        spawnParts(e.x, e.y, 14, BLUE, 1);
+        spawnParts(e.x, e.y, 5, ORANGE, 0.8);
+        S.arrows.splice(i, 1);
+        sfx.hit();
+        break;
+      }
+    }
+  }
+
+  // flota
+  var f = S.fleet;
+  var alive = aliveEnemies();
+  if (alive.length === 0) {
+    var bonus = 50 * S.level;
+    S.score += bonus;
+    S.pulse = 0.7;
+    S.popups.push({ x: W / 2, y: H / 2 - 60, text: 'BONO +' + bonus, life: 1.5, max: 1.5 });
+    S.mode = 'levelclear';
+    S.clearTimer = 1.25;
+    sfx.level();
+    return;
+  }
+
+  var frac = 1 - alive.length / f.total;
+  var sp = f.baseSpeed * (1 + frac * 2.6);
+  var dx = f.dir * sp * dt;
+
+  var minX = Infinity, maxX = -Infinity;
+  for (var q = 0; q < alive.length; q++) {
+    if (alive[q].x < minX) minX = alive[q].x;
+    if (alive[q].x > maxX) maxX = alive[q].x;
+  }
+
+  var dropped = false;
+  if (f.dir > 0 && maxX + 26 + dx > W - 20) {
+    dx = (W - 20) - (maxX + 26);
+    f.dir = -1;
+    dropped = true;
+  } else if (f.dir < 0 && minX - 26 + dx < 20) {
+    dx = 20 - (minX - 26);
+    f.dir = 1;
+    dropped = true;
+  }
+
+  for (var z = 0; z < alive.length; z++) {
+    alive[z].x += dx;
+    if (dropped) alive[z].y += f.drop;
+  }
+
+  // los chunchos van quebrando neumáticos al bajar
+  for (var z2 = 0; z2 < alive.length; z2++) {
+    var ez = alive[z2];
+    if (ez.y < BARRIER_Y - 90) continue;
+    for (var bz = 0; bz < S.barriers.length; bz++) {
+      var barZ = S.barriers[bz];
+      for (var tz = 0; tz < barZ.tires.length; tz++) {
+        var trZ = barZ.tires[tz];
+        if (!trZ.alive) continue;
+        if (Math.abs(ez.x - trZ.x) < 24 && Math.abs(ez.y - trZ.y) < 19) destroyTire(barZ, trZ, true);
+      }
+    }
+  }
+
+  // ¿llegaron al mapuche?
+  for (var w = 0; w < alive.length; w++) {
+    if (alive[w].y + 24 > S.player.y - 62) { gameOverByFleet(); return; }
+  }
+
+  // disparos enemigos
+  f.fireTimer -= dt;
+  if (f.fireTimer <= 0) {
+    var shooter = alive[(Math.random() * alive.length) | 0];
+    if (shooter) {
+      S.bombs.push({ x: shooter.x, y: shooter.y + 24, vy: 225 + S.level * 15, vx: rand(-18, 18) });
+    }
+    var base = Math.max(0.32, 1.45 - S.level * 0.08 - frac * 0.55);
+    f.fireTimer = base * rand(0.65, 1.35);
+  }
+
+  // bombas
+  for (var bb = S.bombs.length - 1; bb >= 0; bb--) {
+    var bo = S.bombs[bb];
+    var by0 = bo.y;
+    bo.y += bo.vy * dt;
+    bo.x += bo.vx * dt;
+
+    // caca vs barricada
+    if (hitBarriers(bo.x, bo.y, 1) || hitBarriers(bo.x, (bo.y + by0) / 2, 1)) {
+      S.bombs.splice(bb, 1);
+      continue;
+    }
+
+    if (bo.y > GROUND - 2) {
+      spawnParts(bo.x, GROUND, 6, BROWN, 0.55);
+      S.bombs.splice(bb, 1);
+      continue;
+    }
+    if (p.inv <= 0 &&
+        Math.abs(bo.x - p.x) < 22 &&
+        bo.y > p.y - 104 && bo.y < p.y + 4) {
+      S.bombs.splice(bb, 1);
+      hitPlayer();
+      if (S.mode !== 'play') return;
+    }
+  }
+}
+
+/* ------------------- dibujo de las barricadas ------------------- */
+function drawTire(tr, t) {
+  var x = tr.x, y = tr.y;
+
+  // sombra
+  ctx.fillStyle = 'rgba(0,0,0,.45)';
+  ctx.beginPath(); ctx.ellipse(x, y + 2.6, TIRE_RX + 1.2, TIRE_RY + 1, 0, 0, 6.2832); ctx.fill();
+
+  // goma
+  var g = ctx.createLinearGradient(x, y - TIRE_RY, x, y + TIRE_RY);
+  g.addColorStop(0, '#3a3a40');
+  g.addColorStop(0.35, '#1c1c20');
+  g.addColorStop(1, '#0b0b0e');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(x, y, TIRE_RX, TIRE_RY, 0, 0, 6.2832); ctx.fill();
+
+  // tacos del dibujo
+  ctx.strokeStyle = 'rgba(6,6,9,.85)';
+  ctx.lineWidth = 1.1;
+  for (var i = 0; i < 5; i++) {
+    var ang = Math.PI * 0.12 + i * Math.PI * 0.19;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(ang) * TIRE_RX * 0.66, y + Math.sin(ang) * TIRE_RY * 0.66);
+    ctx.lineTo(x + Math.cos(ang) * TIRE_RX, y + Math.sin(ang) * TIRE_RY);
+    ctx.stroke();
+  }
+
+  // hueco con brasas
+  ctx.fillStyle = '#06060a';
+  ctx.beginPath(); ctx.ellipse(x, y, 4.6, 3.4, 0, 0, 6.2832); ctx.fill();
+  var ember = 0.3 + 0.3 * Math.sin(t * 6 + tr.phase);
+  ctx.fillStyle = 'rgba(255,120,35,' + ember.toFixed(2) + ')';
+  ctx.beginPath(); ctx.ellipse(x, y + 1.2, 3.3, 1.5, 0, 0, 6.2832); ctx.fill();
+
+  // brillo del borde
+  ctx.strokeStyle = 'rgba(150,155,165,.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.ellipse(x, y - 0.8, TIRE_RX - 1.2, TIRE_RY - 1, 0, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke();
+}
+
+function drawFlame(x, y, h, t, phase) {
+  var f = 0.8 + 0.3 * Math.sin(t * 12 + phase) + 0.12 * Math.sin(t * 27 + phase * 2);
+  var sway = Math.sin(t * 7 + phase) * 2.2;
+  var w = 4.6;
+
+  var gg = ctx.createLinearGradient(0, y, 0, y - h * f);
+  gg.addColorStop(0, 'rgba(255,190,70,.9)');
+  gg.addColorStop(0.5, 'rgba(255,120,30,.75)');
+  gg.addColorStop(1, 'rgba(255,70,10,0)');
+  ctx.fillStyle = gg;
+  ctx.beginPath();
+  ctx.moveTo(x - w, y);
+  ctx.quadraticCurveTo(x - w * 0.8 + sway, y - h * 0.5 * f, x + sway * 0.6, y - h * f);
+  ctx.quadraticCurveTo(x + w * 0.8 + sway, y - h * 0.55 * f, x + w, y);
+  ctx.closePath(); ctx.fill();
+
+  ctx.fillStyle = 'rgba(255,240,180,.75)';
+  ctx.beginPath();
+  ctx.moveTo(x - 1.8, y);
+  ctx.quadraticCurveTo(x - 1 + sway * 0.4, y - h * 0.35 * f, x + sway * 0.35, y - h * 0.62 * f);
+  ctx.quadraticCurveTo(x + 1.4 + sway * 0.4, y - h * 0.3 * f, x + 1.8, y);
+  ctx.closePath(); ctx.fill();
+}
+
+function drawBarriers() {
+  var t = S.t;
+  for (var b = 0; b < S.barriers.length; b++) {
+    var bar = S.barriers[b];
+
+    var topY = Infinity;
+    for (var i = 0; i < bar.tires.length; i++) {
+      if (bar.tires[i].alive && bar.tires[i].y < topY) topY = bar.tires[i].y;
+    }
+    if (topY === Infinity) continue;
+
+    // humo
+    for (var s = 0; s < 3; s++) {
+      var life = ((t * 0.32) + s / 3 + bar.phase) % 1;
+      var sx = bar.x + (s - 1) * 26 + Math.sin(t * 1.1 + s * 2 + bar.phase) * 8;
+      var sy = topY - 6 - life * 40;
+      ctx.globalAlpha = (1 - life) * 0.16;
+      ctx.fillStyle = '#8b93a6';
+      ctx.beginPath(); ctx.arc(sx, sy, 7 + life * 13, 0, 6.2832); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // resplandor del fuego
+    var gl = ctx.createRadialGradient(bar.x, topY, 4, bar.x, topY, 58);
+    gl.addColorStop(0, 'rgba(255,140,50,.18)');
+    gl.addColorStop(1, 'rgba(255,120,40,0)');
+    ctx.fillStyle = gl;
+    ctx.beginPath(); ctx.arc(bar.x, topY, 58, 0, 6.2832); ctx.fill();
+
+    // neumáticos
+    for (var j = 0; j < bar.tires.length; j++) {
+      if (bar.tires[j].alive) drawTire(bar.tires[j], t);
+    }
+
+    // llamas en los neumáticos con la copa expuesta
+    for (var k = 0; k < bar.tires.length; k++) {
+      var tr = bar.tires[k];
+      if (tr.alive && tr.top) drawFlame(tr.x, tr.y - TIRE_RY + 2, 12, t, tr.phase);
+    }
+  }
+}
+
+/* ------------------------- render ------------------------- */
+function drawHUD() {
+  ctx.save();
+  ctx.font = '700 20px "Segoe UI", system-ui, sans-serif';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#cfe0ff';
+
+  ctx.textAlign = 'left';
+  ctx.save();
+  ctx.translate(24, 18);
+  if (S.pulse > 0) ctx.scale(1 + S.pulse * 0.1, 1 + S.pulse * 0.1);
+  ctx.fillStyle = S.pulse > 0 ? '#ffd98a' : '#cfe0ff';
+  ctx.fillText('PUNTAJE ' + String(S.score).padStart(6, '0'), 0, 0);
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#8fa8dd';
+  ctx.fillText('NIVEL ' + S.level, W / 2, 18);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#8fa8dd';
+  ctx.fillText('RÉCORD ' + String(S.best).padStart(6, '0'), W - 24, 18);
+
+  // vidas: cabecitas con cintillo blanco
+  for (var i = 0; i < S.lives; i++) {
+    var x = 34 + i * 26, y = GROUND + 18;
+    ctx.fillStyle = '#c98d5c';
+    ctx.beginPath(); ctx.arc(x, y, 8, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = '#120d0a';
+    ctx.beginPath(); ctx.arc(x, y - 2, 8, Math.PI * 1.05, Math.PI * 1.95); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 8, y - 3.5, 16, 3.2);
+    ctx.fillStyle = '#1b1210';
+    ctx.beginPath(); ctx.arc(x - 2.8, y + 1.6, 1.2, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 2.8, y + 1.6, 1.2, 0, 6.2832); ctx.fill();
+  }
+
+  // aviso central
+  if (S.msgTimer > 0 && S.msg) {
+    ctx.globalAlpha = clamp(S.msgTimer, 0, 1);
+    ctx.textAlign = 'center';
+    ctx.font = '700 30px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillText(S.msg, W / 2, H / 2 + 118);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+function panel(y, h) {
+  ctx.fillStyle = 'rgba(4,8,22,.82)';
+  rr(ctx, 90, y, W - 180, h, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(90,134,238,.55)'; ctx.lineWidth = 1.5;
+  rr(ctx, 90, y, W - 180, h, 16); ctx.stroke();
+}
+
+function drawOverlays() {
+  if (S.mode === 'title') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(3,6,18,.72)';
+    ctx.fillRect(0, 0, W, H);
+
+    // demostración de personajes
+    drawChuncho(W / 2 - 205, 462, 68, S.t * 6, EXPRESSIONS[Math.floor(S.t * 1.4) % EXPRESSIONS.length]);
+    drawMapuche(W / 2 + 205, GROUND - 6, S.t, {});
+
+    // título con la "x" en rojo
+    ctx.font = '800 58px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    var partes = [
+      { txt: 'Ch', color: '#dbe8ff' },
+      { txt: 'x', color: '#e0242f' },
+      { txt: 'ncho Invaders', color: '#dbe8ff' }
+    ];
+    var anchoTitulo = 0;
+    for (var pt = 0; pt < partes.length; pt++) anchoTitulo += ctx.measureText(partes[pt].txt).width;
+    var tx0 = W / 2 - anchoTitulo / 2;
+    for (var pt2 = 0; pt2 < partes.length; pt2++) {
+      ctx.fillStyle = partes[pt2].color;
+      ctx.fillText(partes[pt2].txt, tx0, H / 2 - 128);
+      tx0 += ctx.measureText(partes[pt2].txt).width;
+    }
+
+    ctx.textAlign = 'center';
+    ctx.font = '600 18px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#9fb4e6';
+    ctx.fillText('De sangre altiva y noble corazón', W / 2, H / 2 - 70);
+    ctx.fillText('eliminando chunchos desde el mar hasta los Andes', W / 2, H / 2 - 44);
+
+    ctx.font = '700 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillText('Flecha de arriba: cada chuncho vale más', W / 2, H / 2 - 8);
+
+    ctx.font = '700 22px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = (Math.floor(S.t * 2) % 2 === 0) ? '#ffffff' : '#8fa8dd';
+    ctx.fillText('PRESIONA ESPACIO O ENTER PARA JUGAR', W / 2, H / 2 + 34);
+
+    ctx.font = '500 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#6d80ad';
+    ctx.fillText('← → / A D mover   ·   ESPACIO disparar   ·   P pausa   ·   M sonido   ·   N música', W / 2, H - 34);
+    ctx.restore();
+    return;
+  }
+
+  if (S.mode === 'pause') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(3,6,18,.66)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.font = '800 52px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#dbe8ff';
+    ctx.fillText('PAUSA', W / 2, H / 2 - 10);
+    ctx.font = '600 18px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#9fb4e6';
+    ctx.fillText('P o ESC para continuar', W / 2, H / 2 + 34);
+    ctx.restore();
+    return;
+  }
+
+  if (S.mode === 'over') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(3,6,18,.74)';
+    ctx.fillRect(0, 0, W, H);
+    panel(H / 2 - 130, 250);
+
+    ctx.textAlign = 'center';
+    ctx.font = '800 52px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#a3222b';
+    ctx.fillText('CAÍDO EN COMBATE', W / 2, H / 2 - 62);
+
+    ctx.font = '700 26px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#dbe8ff';
+    ctx.fillText('Puntaje ' + S.score + '   ·   Nivel ' + S.level, W / 2, H / 2 - 8);
+
+    ctx.font = '600 18px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#8fa8dd';
+    ctx.fillText('Récord personal: ' + S.best, W / 2, H / 2 + 30);
+
+    ctx.font = '700 21px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = (Math.floor(S.t * 2) % 2 === 0) ? '#ffffff' : '#8fa8dd';
+    ctx.fillText('ESPACIO / ENTER para volver a la cancha', W / 2, H / 2 + 78);
+    ctx.restore();
+  }
+}
+
+function render() {
+  ctx.save();
+  if (S.shake > 0) {
+    ctx.translate(rand(-S.shake, S.shake) * 0.35, rand(-S.shake, S.shake) * 0.35);
+  }
+
+  drawBackground(S.t);
+
+  // chunchos
+  if (S.fleet) {
+    for (var i = 0; i < S.fleet.list.length; i++) {
+      var e = S.fleet.list[i];
+      if (!e.alive) continue;
+      drawChuncho(e.x, e.y, 46, S.t * 5 + e.phase, e.expr, undefined, e.fem, e.diaper);
+    }
+  }
+
+  // proyectiles
+  for (var a = 0; a < S.arrows.length; a++) drawArrow(S.arrows[a].x, S.arrows[a].y);
+  for (var b = 0; b < S.bombs.length; b++) drawPoop(S.bombs[b].x, S.bombs[b].y, S.t);
+
+  // barricadas de neumáticos encendidas
+  drawBarriers();
+
+  // jugador
+  if (S.player && S.mode !== 'over' && S.mode !== 'title') {
+    var p = S.player;
+    var visible = S.mode === 'trofeo' || !(p.inv > 0 && Math.floor(S.t * 14) % 2 === 0);
+    if (visible) {
+      ctx.fillStyle = 'rgba(0,0,0,.35)';
+      ctx.beginPath(); ctx.ellipse(p.x, p.y + 3, 26, 6, 0, 0, 6.2832); ctx.fill();
+      if (S.mode === 'trofeo') drawTrophyScene();
+      drawMapuche(p.x, p.y, S.t, { moving: p.moving, flash: p.flash > 0, arco: S.mode !== 'trofeo' });
+    }
+  }
+
+  drawParts();
+  ctx.restore();
+
+  drawPopups();
+  drawHUD();
+  drawOverlays();
+}
+
+/* ------------------------- bucle ------------------------- */
+var last = 0;
+function loop(ts) {
+  if (!last) last = ts;
+  var dt = (ts - last) / 1000;
+  last = ts;
+  if (dt > 0.05) dt = 0.05;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+S.player = newPlayer();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
+
+
+
+
